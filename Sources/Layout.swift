@@ -9,7 +9,7 @@ func squarify(values: [Double], in bounds: CGRect) -> [CGRect] {
     var result = [CGRect](repeating: .zero, count: values.count)
     guard !values.isEmpty, bounds.width > 1, bounds.height > 1 else { return result }
 
-    var order = Array(values.indices).sorted { values[$0] > values[$1] }
+    let order = Array(values.indices).sorted { values[$0] > values[$1] }
 
     func worst(_ areas: ArraySlice<Double>, _ side: CGFloat) -> Double {
         guard let mx = areas.max(), let mn = areas.min(), mn > 0 else { return .infinity }

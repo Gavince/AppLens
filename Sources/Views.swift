@@ -29,97 +29,194 @@ func relativeDate(_ d: Date?) -> String {
     return f.localizedString(for: d, relativeTo: Date())
 }
 
-enum ViewMode: String { case map, list, orphans, launch, live }
-enum SortKey { case size, lastUsed, name }
+enum ViewMode: String { case overview, map, list, orphans, largeFiles, launch, ports, live, macInfo }
+enum SortKey { case size, leftover, lastUsed, name }
+enum LiveSortKey { case memory, cpu, procs, name }
+enum LiveFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case heavyMem = "高内存 (>500 MB)"
+    case heavyCPU = "高 CPU (>10%)"
+    case multiProc = "多进程 (≥5)"
+    var id: String { rawValue }
+}
+enum LaunchSortKey { case status, memory, scope, name }
+enum LaunchFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case running = "运行中"
+    case userOnly = "可开关 (用户代理)"
+    case stopped = "已停止"
+    case disabled = "已禁用"
+    case broken = "程序缺失"
+    var id: String { rawValue }
+}
+
+struct ToastMessage: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    var showTrashButton: Bool = false
+    var isWarning: Bool = false
+}
 
 final class UIState: ObservableObject {
     @Published var selection: String?
     @Published var query: String = ""
     @Published var pending: AppInfo?
+    @Published var pendingCacheApp: AppInfo?
+    @Published var pendingResetApp: AppInfo?
+    @Published var pendingDevCache: DevCacheItem?
     @Published var confirmDelete: Bool = false
-    @Published var toast: String?
+    @Published var confirmCacheCleanup: Bool = false
+    @Published var confirmResetApp: Bool = false
+    @Published var confirmAllCacheCleanup: Bool = false
+    @Published var confirmDevCache: Bool = false
+    @Published var confirmLargeFiles: Bool = false
+    @Published var showCleanupHistory: Bool = false
+    @Published var deleteWithLaunchItems: Bool = true
+    @Published var toast: ToastMessage?
     @Published var checked: Set<String> = []
     @Published var hovered: String?
-    // batch selection
-    @Published var viewMode: ViewMode = .map
+    // view & filters
+    @Published var viewMode: ViewMode = .macInfo
+    @Published var bucketFilter: UsageBucket? = nil
+    @Published var treemapPage: Int = 0
+    @Published var focusedAppID: String? = nil
+    @Published var focusedBreakdown: [BreakdownTile] = []
+    @Published var orphanKindFilter: LeftoverKind? = nil
+    @Published var largeFileKindFilter: LargeFileKind? = nil
+    @Published var launchFilter: LaunchFilter = .all
+    @Published var portFilter: PortFilter = .all
+    @Published var launchSortKey: LaunchSortKey = .status
+    @Published var launchSortAscending: Bool = false
+    @Published var liveSortKey: LiveSortKey = .memory
+    @Published var liveSortAscending: Bool = false
+    @Published var liveFilter: LiveFilter = .all
+    @Published var trainingMode: Bool = false
+    // context inspector selections
+    @Published var selectedOrphanID: String? = nil
+    @Published var orphanPreview: [DirChildPreview] = []
+    @Published var selectedLargeFileID: String? = nil
+    @Published var selectedLaunchID: String? = nil
+    @Published var selectedPortID: String? = nil
+    @Published var selectedRunningID: String? = nil
+    // list selection & sorting
     @Published var selected: Set<String> = []
     @Published var sortKey: SortKey = .size
+    @Published var sortAscending: Bool = false
     @Published var batchWithLeftovers = true
     @Published var confirmBatch = false
     @Published var confirmOrphans = false
-    @Published var sidebarCollapsed = false
+    @Published var fdaBannerDismissed = false
 }
 
 struct ContentView: View {
-    @StateObject private var inv: Inventory
-    @StateObject private var ui = UIState()
-    @StateObject private var monitor = SystemMonitor()
-    @AppStorage("treemapLimit") private var treemapLimit = 14
-    @SceneStorage("viewMode") private var storedMode = "map"
+    @StateObject var inv: Inventory
+    @StateObject var ui = UIState()
+    @StateObject var monitor = SystemMonitor()
+    @AppStorage("treemapLimit") var treemapLimit = 14
+    @AppStorage("monitorInterval") var monitorInterval = 2.5
+    @AppStorage("suggestionStaleDays") var suggestionStaleDays = 90
+    @AppStorage("suggestionMinMB") var suggestionMinMB = 300
+    @SceneStorage("viewMode") var storedMode = "macInfo"
 
     init(inventory: Inventory = Inventory()) {
         _inv = StateObject(wrappedValue: inventory)
     }
 
-    private var filtered: [AppInfo] {
-        guard !ui.query.isEmpty else { return inv.apps }
+    var filteredApps: [AppInfo] {
+        var list = inv.apps
+        if let bf = ui.bucketFilter {
+            list = list.filter { bucket(for: $0.lastUsed) == bf }
+        }
+        guard !ui.query.isEmpty else { return list }
         let q = ui.query.lowercased()
-        return inv.apps.filter { $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q) }
+        return list.filter {
+            $0.name.lowercased().contains(q)
+                || $0.bundleID.lowercased().contains(q)
+                || $0.arch.rawValue.lowercased().contains(q)
+                || $0.source.rawValue.lowercased().contains(q)
+        }
     }
 
-    private var selectedApp: AppInfo? {
+    var selectedApp: AppInfo? {
         guard let id = ui.selection else { return nil }
         return inv.apps.first { $0.id == id }
     }
 
-    private var totalSize: Int64 { inv.apps.reduce(0) { $0 + $1.size } }
+    var totalSize: Int64 { inv.apps.reduce(0) { $0 + $1.size } }
 
-    private var sortedApps: [AppInfo] {
-        let list = filtered
+    var sortedApps: [AppInfo] {
+        let list = filteredApps
+        let asc = ui.sortAscending
         switch ui.sortKey {
-        case .size:     return list.sorted { $0.size > $1.size }
-        case .lastUsed: return list.sorted { ($0.lastUsed ?? .distantPast) > ($1.lastUsed ?? .distantPast) }
-        case .name:     return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .size:
+            return list.sorted { asc ? $0.size < $1.size : $0.size > $1.size }
+        case .leftover:
+            return list.sorted { asc ? $0.leftoverSize < $1.leftoverSize : $0.leftoverSize > $1.leftoverSize }
+        case .lastUsed:
+            return list.sorted {
+                let a = $0.lastUsed ?? .distantPast
+                let b = $1.lastUsed ?? .distantPast
+                return asc ? a < b : a > b
+            }
+        case .name:
+            return list.sorted {
+                let cmp = $0.name.localizedStandardCompare($1.name)
+                return asc ? cmp == .orderedAscending : cmp == .orderedDescending
+            }
         }
     }
 
-    private var selectedApps: [AppInfo] { inv.apps.filter { ui.selected.contains($0.id) } }
+    var selectedApps: [AppInfo] { inv.apps.filter { ui.selected.contains($0.id) } }
 
-    private var selectedSize: Int64 {
+    var selectedSize: Int64 {
         selectedApps.reduce(0) { sum, app in
             sum + app.size + (ui.batchWithLeftovers ? app.leftoverSize : 0)
         }
     }
 
-    private struct Suggestion: Identifiable {
+    struct Suggestion: Identifiable {
         var id: String { app.id }
         let app: AppInfo
         let reasons: [String]
     }
 
-    /// Stale + large + not running + no background item = safe to remove.
-    private var suggestions: [Suggestion] {
+    /// Stale + large + not running + no background item + not ignored = safe to remove.
+    var suggestions: [Suggestion] {
         guard !inv.launchItems.isEmpty else { return [] }
         let running = monitor.groups.map { $0.path }
         let launchPrograms = inv.launchItems.map { $0.program }
         let now = Date()
+        let minBytes = Int64(max(suggestionMinMB, 50)) * 1024 * 1024
+        let minDays = max(suggestionStaleDays, 14)
         return inv.apps.compactMap { app -> Suggestion? in
-            guard !app.isSystem else { return nil }
+            guard !app.isSystem, !inv.ignoredSuggestions.contains(app.id) else { return nil }
             let days = app.lastUsed.map {
                 Calendar.current.dateComponents([.day], from: $0, to: now).day ?? 0
             }
-            let stale = (days == nil) || (days! > 90)
-            guard stale, app.size > 300 * 1024 * 1024 else { return nil }
+            let stale = (days == nil) || (days! > minDays)
+            guard stale, app.size > minBytes else { return nil }
             if running.contains(where: { $0.hasPrefix(app.path.path) }) { return nil }
             if launchPrograms.contains(where: { !$0.isEmpty && $0.contains(app.path.path) }) { return nil }
-            var reasons: [String] = [days == nil ? "从未使用" : "(days!) 天未用"]
+            var reasons: [String] = [days == nil ? "从未使用" : "\(days!) 天未用"]
             reasons.append(humanSize(app.size))
             if app.leftoverSize > 100 * 1024 * 1024 {
-                reasons.append("残留 (humanSize(app.leftoverSize))")
+                reasons.append("残留 \(humanSize(app.leftoverSize))")
             }
             return Suggestion(app: app, reasons: reasons)
         }
         .sorted { $0.app.size > $1.app.size }
+    }
+
+    var searchPrompt: String {
+        switch ui.viewMode {
+        case .overview, .map, .list: return "搜索 App、标识符、架构或来源"
+        case .orphans:               return "搜索残留目录名或路径"
+        case .largeFiles:            return "搜索大文件名或目录"
+        case .launch:                return "搜索启动项标签、程序路径或归属 App"
+        case .ports:                 return "搜索端口号、进程名或服务（如 3000 / Ollama）"
+        case .live:                  return "搜索运行中的 App"
+        case .macInfo:               return "搜索 App（自动跳转列表）"
+        }
     }
 
     private var deleteShortcut: some View {
@@ -140,81 +237,286 @@ struct ContentView: View {
     private var contentArea: some View {
         Group {
             switch ui.viewMode {
-            case .map:     treemapArea
-            case .list:    listArea
-            case .orphans: orphansArea
-            case .launch:  launchArea
-            case .live:    liveArea
+            case .overview:   dashboardArea
+            case .map:        treemapArea
+            case .list:       listArea
+            case .orphans:    orphansArea
+            case .largeFiles: largeFilesArea
+            case .launch:     launchArea
+            case .ports:      portsArea
+            case .live:       liveArea
+            case .macInfo:    macProfileArea
             }
         }
     }
 
     var body: some View {
+        splitShell
+            .modifier(LifecycleAndDialogs(content: self))
+    }
+
+    private var splitShell: some View {
         NavigationSplitView {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 168, ideal: 198, max: 280)
+                .navigationSplitViewColumnWidth(min: 176, ideal: 204, max: 280)
         } detail: {
             HSplitView {
                 contentArea
-                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                rail
-                    .frame(width: 366)
-                    .layoutPriority(1)
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                if shouldShowRail {
+                    rail
+                        .frame(minWidth: 290, idealWidth: 336, maxWidth: 380)
+                        .layoutPriority(1)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(.snappy(duration: 0.22), value: shouldShowRail)
             .toolbar { toolbar }
-            .searchable(text: $ui.query, placement: .toolbar, prompt: "搜索 App")
+            .searchable(text: $ui.query, placement: .toolbar, prompt: searchPrompt)
             .navigationTitle("应用透视")
         }
         .frame(minWidth: 1000, minHeight: 680)
-        .onAppear {
-            if let mode = ViewMode(rawValue: storedMode) { ui.viewMode = mode }
-            if inv.apps.isEmpty { inv.scan() }
-            inv.scanLaunchItems()
-            monitor.tick()
-        }
-        .onChange(of: ui.viewMode) { mode in
-            if mode == .orphans && inv.orphans.isEmpty { inv.scanOrphans() }
-            if mode == .launch { inv.scanLaunchItems() }
-            if mode == .live { monitor.start() } else { monitor.stop() }
-            storedMode = mode.rawValue
-        }
-        .confirmationDialog("卸载「\(ui.pending?.name ?? "")」？", isPresented: $ui.confirmDelete,
-                            titleVisibility: .visible, presenting: ui.pending) { app in
-            Button("移到废纸篓", role: .destructive) { performDelete(app) }
-            Button("取消", role: .cancel) {}
-        } message: { app in
-            Text("将把「\(app.name)」以及勾选的 \(ui.checked.count) 项残留数据移到废纸篓，可从废纸篓恢复。")
-        }
-        .confirmationDialog("清理选中的残留目录？", isPresented: $ui.confirmOrphans,
-                            titleVisibility: .visible) {
-            Button("移到废纸篓", role: .destructive) { performOrphanCleanup() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将把选中的 \(orphanSelectionCount) 项残留目录（\(humanSize(orphanSelectionSize))）移到废纸篓。若某个 App 仍在使用这些数据，请先确认。")
-        }
-        .confirmationDialog("卸载 \(ui.selected.count) 个 App？", isPresented: $ui.confirmBatch,
-                            titleVisibility: .visible) {
-            Button("移到废纸篓", role: .destructive) { performBatchDelete() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("共 \(humanSize(selectedSize))\(ui.batchWithLeftovers ? "，含残留数据" : "，仅 App 本体")。文件会移到废纸篓，可恢复。")
-        }
+        .onKeyPress(.escape) { handleEscape() }
+        .sheet(isPresented: $ui.showCleanupHistory) { cleanupHistorySheet }
         .background(deleteShortcut)
-        .overlay(alignment: .bottom) {
-            if let t = ui.toast {
-                Text(t)
+        .overlay(alignment: .bottom) { toastOverlay }
+        .animation(.snappy(duration: 0.22), value: ui.toast?.id)
+    }
+
+    private func handleEscape() -> KeyPress.Result {
+        if ui.focusedAppID != nil {
+            ui.focusedAppID = nil
+            ui.focusedBreakdown = []
+            return .handled
+        }
+        if ui.treemapPage > 0 {
+            ui.treemapPage -= 1
+            return .handled
+        }
+        if ui.selection != nil || ui.selectedOrphanID != nil || ui.selectedLargeFileID != nil
+            || ui.selectedLaunchID != nil || ui.selectedPortID != nil || ui.selectedRunningID != nil {
+            ui.selection = nil
+            ui.selectedOrphanID = nil
+            ui.selectedLargeFileID = nil
+            ui.selectedLaunchID = nil
+            ui.selectedPortID = nil
+            ui.selectedRunningID = nil
+            return .handled
+        }
+        if !ui.selected.isEmpty {
+            ui.selected.removeAll()
+            return .handled
+        }
+        return .ignored
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let t = ui.toast {
+            HStack(spacing: 10) {
+                Image(systemName: t.isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(t.isWarning ? T.amber : T.green)
+                Text(t.text)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(T.text1)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(T.layer3, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(T.border2, lineWidth: 1))
-                    .padding(.bottom, 20)
-                    .transition(.opacity)
+                if t.showTrashButton {
+                    Button("打开废纸篓") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash"))
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(T.accent)
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
+            .padding(.bottom, 20)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
-    // MARK: - sidebar
+    private struct LifecycleAndDialogs: ViewModifier {
+        let content: ContentView
+
+        func body(content base: Content) -> some View {
+            base
+                .onAppear {
+                    if let mode = ViewMode(rawValue: content.storedMode) { content.ui.viewMode = mode }
+                    content.inv.scan()
+                    content.inv.scanLaunchItems()
+                    content.inv.loadMacProfile()
+                    content.monitor.tick()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .ignoreListsDidChange)) { _ in
+                    content.inv.reloadIgnoreLists()
+                    if content.ui.viewMode == .orphans { content.inv.scanOrphans() }
+                }
+                .onChange(of: content.ui.viewMode) { _, mode in
+                    if mode == .orphans && content.inv.orphans.isEmpty { content.inv.scanOrphans() }
+                    if mode == .largeFiles && content.inv.largeFiles.isEmpty { content.inv.scanLargeFiles() }
+                    if mode == .launch { content.inv.scanLaunchItems() }
+                    if mode == .ports { content.inv.scanPorts() }
+                    if mode == .macInfo && content.inv.macProfile.devTools.isEmpty { content.inv.loadMacProfile() }
+                    if mode == .live { content.monitor.start() } else { content.monitor.stop() }
+                    if mode != .map {
+                        content.ui.treemapPage = 0
+                        content.ui.focusedAppID = nil
+                        content.ui.focusedBreakdown = []
+                    }
+                    content.storedMode = mode.rawValue
+                }
+                .onChange(of: content.ui.bucketFilter) {
+                    content.ui.treemapPage = 0
+                }
+                .onChange(of: content.ui.selection) {
+                    content.ui.checked.removeAll()
+                }
+                .onChange(of: content.ui.selected) { _, newSel in
+                    if newSel.count == 1, let only = newSel.first {
+                        content.ui.selection = only
+                    }
+                }
+                .onChange(of: content.monitorInterval) { _, interval in
+                    content.monitor.updateInterval(interval)
+                }
+                .onChange(of: content.ui.query) { _, q in
+                    content.ui.treemapPage = 0
+                    if !q.isEmpty && (content.ui.viewMode == .overview || content.ui.viewMode == .macInfo) {
+                        content.ui.viewMode = .list
+                    }
+                }
+                .modifier(DialogsPart1(content: content))
+                .modifier(DialogsPart2(content: content))
+        }
+    }
+
+    private struct DialogsPart1: ViewModifier {
+        let content: ContentView
+
+        func body(content base: Content) -> some View {
+            base
+                .confirmationDialog("一键清理所有应用缓存？", isPresented: content.$ui.confirmAllCacheCleanup,
+                                    titleVisibility: .visible) {
+                    Button("移到废纸篓 (\(humanSize(content.inv.totalCacheSize)))", role: .destructive) {
+                        content.performAllCacheCleanup()
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将把 \(content.inv.allCacheURLs.count) 项缓存与日志目录（共 \(humanSize(content.inv.totalCacheSize))）移到废纸篓，保留所有应用本体、聊天记录与个人配置。")
+                }
+                .confirmationDialog("清理「\(content.ui.pendingDevCache?.name ?? "")」？",
+                                    isPresented: content.$ui.confirmDevCache,
+                                    titleVisibility: .visible, presenting: content.ui.pendingDevCache) { item in
+                    Button("移到废纸篓 (\(humanSize(item.size)))", role: .destructive) {
+                        content.performDevCacheCleanup(item)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: { item in
+                    Text("\(item.note) 文件会移到废纸篓，随时可恢复。")
+                }
+                .confirmationDialog("卸载「\(content.ui.pending?.name ?? "")」？",
+                                    isPresented: content.$ui.confirmDelete,
+                                    titleVisibility: .visible, presenting: content.ui.pending) { app in
+                    let isRunning = SystemMonitor.isAppRunning(bundlePath: app.path.path)
+                    Button(isRunning ? "退出并移到废纸篓" : "移到废纸篓", role: .destructive) {
+                        content.performDelete(app)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: { app in
+                    let checkedCount = app.leftovers.filter { content.ui.checked.contains($0.id) }.count
+                    let userAgents = content.inv.launchItems(for: app).filter { $0.canToggle }
+                    let agentNote = (content.ui.deleteWithLaunchItems && !userAgents.isEmpty)
+                        ? "，并停用移走 \(userAgents.count) 个关联用户启动项"
+                        : ""
+                    let runningNote = SystemMonitor.isAppRunning(bundlePath: app.path.path)
+                        ? "该应用正在运行，将先为您自动退出，再"
+                        : "将"
+                    Text("\(runningNote)把「\(app.name)」以及勾选的 \(checkedCount) 项残留数据移到废纸篓\(agentNote)，可从废纸篓恢复。")
+                }
+        }
+    }
+
+    private struct DialogsPart2: ViewModifier {
+        let content: ContentView
+
+        func body(content base: Content) -> some View {
+            base
+                .confirmationDialog("清理「\(content.ui.pendingCacheApp?.name ?? "")」的缓存？",
+                                    isPresented: content.$ui.confirmCacheCleanup,
+                                    titleVisibility: .visible, presenting: content.ui.pendingCacheApp) { app in
+                    Button("清理缓存", role: .destructive) { content.performCacheCleanup(app) }
+                    Button("取消", role: .cancel) {}
+                } message: { app in
+                    Text("将把 \(app.cacheLeftovers.count) 项缓存/日志目录（\(humanSize(app.cacheSize))）移到废纸篓，保留 App 本体与用户配置。")
+                }
+                .confirmationDialog("重置「\(content.ui.pendingResetApp?.name ?? "")」的所有配置与数据？",
+                                    isPresented: content.$ui.confirmResetApp,
+                                    titleVisibility: .visible, presenting: content.ui.pendingResetApp) { app in
+                    Button("重置配置（移到废纸篓）", role: .destructive) { content.performResetApp(app) }
+                    Button("取消", role: .cancel) {}
+                } message: { app in
+                    let items = app.leftovers.filter { !$0.restricted && $0.size > 0 }
+                    let bytes = items.reduce(0) { $0 + $1.size }
+                    Text("将保留「\(app.name)」本体，把 \(items.count) 项配置、数据与缓存（共 \(humanSize(bytes))）移到废纸篓，下次打开将恢复初始状态。")
+                }
+                .confirmationDialog("清理选中的大文件？", isPresented: content.$ui.confirmLargeFiles,
+                                    titleVisibility: .visible) {
+                    Button("移到废纸篓", role: .destructive) { content.performLargeFilesCleanup() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将把选中的 \(content.largeFileSelectionCount) 个大文件（共 \(humanSize(content.largeFileSelectionSize))）移到废纸篓，随时可恢复。")
+                }
+                .confirmationDialog("清理选中的残留目录？", isPresented: content.$ui.confirmOrphans,
+                                    titleVisibility: .visible) {
+                    Button("移到废纸篓", role: .destructive) { content.performOrphanCleanup() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将把选中的 \(content.orphanSelectionCount) 项残留目录（\(humanSize(content.orphanSelectionSize))）移到废纸篓。若某个 App 仍在使用这些数据，请先确认。")
+                }
+                .confirmationDialog("卸载 \(content.ui.selected.count) 个 App？", isPresented: content.$ui.confirmBatch,
+                                    titleVisibility: .visible) {
+                    Button("移到废纸篓", role: .destructive) { content.performBatchDelete() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("共 \(humanSize(content.selectedSize))\(content.ui.batchWithLeftovers ? "，含残留数据" : "，仅 App 本体")。运行中的应用将自动退出，文件会移到废纸篓。")
+                }
+        }
+    }
+
+    // MARK: - Sidebar & Toolbar
+
+    private struct NavSection: Identifiable {
+        let id: String
+        let title: String
+        let entries: [NavEntry]
+    }
+
+    private var navSections: [NavSection] {
+        [
+            NavSection(id: "home", title: "概览", entries: [
+                NavEntry(id: "macInfo", mode: .macInfo, icon: "laptopcomputer", title: "本机透视", shortcut: "1"),
+                NavEntry(id: "overview", mode: .overview, icon: "gauge.with.dots.needle.33percent", title: "空间总览", shortcut: "2")
+            ]),
+            NavSection(id: "apps", title: "应用与空间", entries: [
+                NavEntry(id: "map", mode: .map, icon: "square.grid.2x2", title: "体积图", shortcut: "3"),
+                NavEntry(id: "list", mode: .list, icon: "list.bullet", title: "应用列表", shortcut: "4"),
+                NavEntry(id: "orphans", mode: .orphans, icon: "trash.slash", title: "残留清理",
+                         badge: inv.orphans.count, tint: T.amber, shortcut: "5"),
+                NavEntry(id: "largeFiles", mode: .largeFiles, icon: "externaldrive.badge.timemachine", title: "大文件雷达",
+                         badge: inv.largeFiles.count, tint: T.purple, shortcut: "6")
+            ]),
+            NavSection(id: "system", title: "后台与性能", entries: [
+                NavEntry(id: "launch", mode: .launch, icon: "bolt", title: "启动项",
+                         badge: inv.launchItems.filter { $0.running }.count, tint: T.green, shortcut: "7"),
+                NavEntry(id: "ports", mode: .ports, icon: "network", title: "端口占用",
+                         badge: inv.ports.count, tint: T.blue, shortcut: "8"),
+                NavEntry(id: "live", mode: .live, icon: "waveform.path.ecg", title: "运行状态", shortcut: "9")
+            ])
+        ]
+    }
 
     private struct NavEntry: Identifiable {
         let id: String
@@ -223,55 +525,80 @@ struct ContentView: View {
         let title: String
         var badge: Int = 0
         var tint: Color = T.text3
-    }
-
-    private var navEntries: [NavEntry] {
-        [
-            NavEntry(id: "map", mode: .map, icon: "square.grid.2x2", title: "体积图"),
-            NavEntry(id: "list", mode: .list, icon: "list.bullet", title: "列表"),
-            NavEntry(id: "orphans", mode: .orphans, icon: "trash.slash", title: "残留清理",
-                     badge: inv.orphans.count, tint: T.amber),
-            NavEntry(id: "launch", mode: .launch, icon: "bolt", title: "启动项",
-                     badge: inv.launchItems.filter { $0.running }.count, tint: T.green),
-            NavEntry(id: "live", mode: .live, icon: "waveform.path.ecg", title: "运行状态")
-        ]
+        var shortcut: Character
     }
 
     private var sidebarContent: some View {
         List {
-            ForEach(Array(navEntries.enumerated()), id: \.element.id) { idx, entry in
-                HStack(spacing: 8) {
-                    Image(systemName: entry.icon)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ui.viewMode == entry.mode ? T.accent : .secondary)
-                        .frame(width: 18)
-                    Text(entry.title)
-                        .font(.system(size: 12))
-                    Spacer(minLength: 4)
-                    if entry.badge > 0 {
-                        Text("\(entry.badge)")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(entry.tint)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(entry.tint.opacity(0.14), in: Capsule())
+            ForEach(navSections) { section in
+                Section {
+                    ForEach(section.entries) { entry in
+                        let isActive = ui.viewMode == entry.mode
+                        HStack(spacing: 8) {
+                            Image(systemName: entry.icon)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(isActive ? T.accent : .secondary)
+                                .frame(width: 18)
+                            Text(entry.title)
+                                .font(.system(size: 12))
+                                .fontWeight(isActive ? .semibold : .regular)
+                                .foregroundStyle(isActive ? T.text1 : T.text2)
+                            Spacer(minLength: 4)
+                            if entry.badge > 0 {
+                                Text("\(entry.badge)")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(entry.tint)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(entry.tint.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .background(isActive ? T.accent.opacity(0.11) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
+                        .onTapGesture { ui.viewMode = entry.mode }
+                        .keyboardShortcut(KeyEquivalent(entry.shortcut), modifiers: .command)
                     }
+                } header: {
+                    Text(section.title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(T.text3)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { ui.viewMode = entry.mode }
-                .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 3) {
+            let disk = inv.disk
+            let barColor: Color = disk.usedRatio > 0.88 ? T.red : (disk.usedRatio > 0.75 ? T.amber : T.blue)
+            VStack(alignment: .leading, spacing: 6) {
                 Divider()
-                Text("\(inv.apps.count) 个 App · \(humanSize(totalSize))")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                Text(inv.scanning ? "扫描中 \(Int(inv.progress * 100))%" : "⌘B 折叠边栏")
-                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("可用 \(humanSize(disk.available))")
+                            .font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(T.text1)
+                            .contentTransition(.numericText())
+                        Spacer()
+                        Text("\(Int(disk.usedRatio * 100))%")
+                            .font(.system(size: 9.5)).monospacedDigit()
+                            .foregroundStyle(T.text3)
+                    }
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(T.layer3.opacity(0.75)).frame(height: 5)
+                            Capsule().fill(barColor)
+                                .frame(width: max(6, g.size.width * CGFloat(min(disk.usedRatio, 1))), height: 5)
+                        }
+                    }
+                    .frame(height: 5)
+                    Text(inv.scanning
+                         ? "扫描中 \(Int(inv.progress * 100))%"
+                         : "\(inv.apps.count) 个应用 · 共 \(humanSize(totalSize))")
+                        .font(.system(size: 9.5)).foregroundStyle(T.text3)
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8)
             }
             .frame(maxWidth: .infinity)
-            .padding(.bottom, 6)
         }
     }
 
@@ -289,6 +616,8 @@ struct ContentView: View {
         ToolbarItem(placement: .primaryAction) {
             Button {
                 inv.scan()
+                inv.scanDevCaches()
+                inv.scanLaunchItems()
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
@@ -297,119 +626,8 @@ struct ContentView: View {
             .disabled(inv.scanning)
         }
     }
-    // MARK: - treemap
 
-    private struct Tile: Identifiable {
-        let id: String
-        let name: String
-        let size: Int64
-        let app: AppInfo?
-        let aggregate: Bool
-        var usage: UsageBucket { app.map { bucket(for: $0.lastUsed) } ?? .never }
-    }
-
-    /// Top tiles stay individually readable; the long tail becomes one muted tile.
-    private var tiles: [Tile] {
-        let apps = filtered
-        let limit = max(6, treemapLimit)
-        guard apps.count > limit + 3 else {
-            return apps.map { Tile(id: $0.id, name: $0.name, size: $0.size, app: $0, aggregate: false) }
-        }
-        var out: [Tile] = apps.prefix(limit).map {
-            Tile(id: $0.id, name: $0.name, size: $0.size, app: $0, aggregate: false)
-        }
-        let tail = apps.dropFirst(limit)
-        out.append(Tile(id: "__rest",
-                        name: "其他 \(tail.count) 个",
-                        size: tail.reduce(0) { $0 + $1.size },
-                        app: nil,
-                        aggregate: true))
-        return out
-    }
-
-    private var treemapArea: some View {
-        GeometryReader { geo in
-            let items = tiles
-            let bounds = CGRect(origin: .zero, size: geo.size).insetBy(dx: 14, dy: 14)
-            let rects = squarify(values: items.map { Double(max($0.size, 1)) }, in: bounds)
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, tile in
-                    cell(tile, rects[i].insetBy(dx: 2, dy: 2))
-                }
-                if items.isEmpty {
-                    if inv.scanning {
-                        scanningPlaceholder
-                    } else {
-                        ContentUnavailableView(ui.query.isEmpty ? "还没有读到 App" : "没有匹配的 App",
-                                               systemImage: ui.query.isEmpty ? "square.grid.2x2" : "magnifyingglass",
-                                               description: Text(ui.query.isEmpty
-                                                                 ? "点右上角刷新重新扫描"
-                                                                 : "换个关键词试试"))
-                    }
-                }
-            }
-        }
-        .frame(minWidth: 520)
-        .background(T.bgBase)
-    }
-
-    private func cell(_ tile: Tile, _ r: CGRect) -> some View {
-        let isSel = tile.app.map { ui.selection == $0.id } ?? false
-        let isHover = ui.hovered == tile.id
-        let surface = tile.aggregate ? T.layer3 : (isHover ? T.layer3 : T.layer2)
-        let accent = bucketColor(tile.usage)
-        return RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(surface)
-            .overlay(alignment: .topLeading) {
-                if !tile.aggregate && r.width > 64 {
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: 18, height: 3)
-                        .padding(12)
-                }
-            }
-            .overlay(alignment: .center) { cellLabel(tile, r) }
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isSel ? T.accent : Color.clear, lineWidth: 2)
-            )
-            .frame(width: max(r.width, 0), height: max(r.height, 0))
-            .position(x: r.midX, y: r.midY)
-            .onHover { h in
-                ui.hovered = h ? tile.id : (ui.hovered == tile.id ? nil : ui.hovered)
-            }
-            .onTapGesture {
-                if let app = tile.app {
-                    ui.selection = (ui.selection == app.id) ? nil : app.id
-                } else {
-                    ui.viewMode = .list
-                }
-            }
-            .help(tile.aggregate
-                  ? "\(tile.name) · 点击切换到列表查看"
-                  : "\(tile.name)\n\(humanSize(tile.size)) · \(bucketLabel(tile.usage))")
-    }
-
-    @ViewBuilder
-    private func cellLabel(_ tile: Tile, _ r: CGRect) -> some View {
-        if r.width > 76 && r.height > 32 {
-            VStack(spacing: 3) {
-                Text(tile.name)
-                    .font(.system(size: min(13, max(9.5, r.width / 11)), weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .foregroundStyle(tile.aggregate ? T.text2 : T.text1)
-                if r.height > 70 {
-                    Text(humanSize(tile.size))
-                        .font(.system(size: 10))
-                        .foregroundStyle(T.text3)
-                }
-            }
-            .padding(.horizontal, 6)
-        }
-    }
-
-    private var scanningPlaceholder: some View {
+    var scanningPlaceholder: some View {
         ContentUnavailableView {
             Label("正在读取 App", systemImage: "hourglass")
             ProgressView(value: inv.progress)
@@ -421,755 +639,229 @@ struct ContentView: View {
         }
     }
 
-    private var loadingPanel: some View {
-        VStack(spacing: 12) {
-            ProgressView().controlSize(.small)
-            Text(inv.leftoverDone > 0 ? "正在统计残留数据" : "正在读取 App")
-                .font(.system(size: 13, weight: .medium)).foregroundStyle(T.text1)
-            Text("\(inv.status) · \(inv.scannedApps)/\(max(inv.totalApps, 1)) 个 App")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
-                .lineLimit(1).frame(width: 320)
-            ProgressView(value: inv.progress)
-                .progressViewStyle(.linear)
-                .frame(width: 260)
-            Text(String(format: "已用 %.1f 秒 · 首次扫描需要遍历每个 App 的内部文件", inv.elapsed))
-                .font(.system(size: 10)).foregroundStyle(T.text3)
+    func showToast(_ message: String, showTrashButton: Bool = false, isWarning: Bool = false) {
+        let toast = ToastMessage(text: message, showTrashButton: showTrashButton, isWarning: isWarning)
+        ui.toast = toast
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.2) {
+            if ui.toast?.id == toast.id { ui.toast = nil }
         }
-        .padding(28)
-        .background(T.layer2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(T.border1, lineWidth: 1))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - Cleanup History Sheet
 
-    // MARK: - list view
-
-    private var listArea: some View {
-        VStack(spacing: 0) {
-            listHeader
-            Divider().overlay(T.border1)
-            if sortedApps.isEmpty {
-                if inv.scanning {
-                    scanningPlaceholder
-                } else {
-                    ContentUnavailableView(ui.query.isEmpty ? "还没有读到 App" : "没有匹配的 App",
-                                           systemImage: ui.query.isEmpty ? "list.bullet" : "magnifyingglass",
-                                           description: Text(ui.query.isEmpty
-                                                             ? "点右上角刷新重新扫描"
-                                                             : "换个关键词试试"))
+    private var cleanupHistorySheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("最近清理记录")
+                        .font(.system(size: 16, weight: .bold))
+                    Text("累计已为这台 Mac 释放 \(humanSize(inv.totalReclaimedBytes)) · 文件均在废纸篓中可恢复")
+                        .font(.system(size: 11.5)).foregroundStyle(T.text2)
                 }
-            } else {
-                List(selection: $ui.selected) {
-                    ForEach(sortedApps) { app in
-                        listRow(app)
-                            .tag(app.id)
-                            .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
-                    }
-                }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
+                Spacer()
+                Button("完成") { ui.showCleanupHistory = false }
+                    .buttonStyle(PrimaryButtonStyle())
             }
-            if !ui.selected.isEmpty { batchBar }
-        }
-        .frame(minWidth: 560)
-        .background(T.bgBase)
-    }
 
-    private var listHeader: some View {
-        let allOn = !sortedApps.isEmpty && sortedApps.allSatisfy { ui.selected.contains($0.id) }
-        return HStack(spacing: 8) {
-            Button {
-                if allOn {
-                    ui.selected.subtract(sortedApps.map { $0.id })
-                } else {
-                    ui.selected.formUnion(sortedApps.map { $0.id })
-                }
-            } label: {
-                Image(systemName: allOn ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 12))
-                    .foregroundStyle(allOn ? T.accent : T.text3)
-            }
-            .buttonStyle(.plain)
-            .help("全选 / 取消全选")
-
-            sortButton("App", .name, width: 90, alignment: .leading)
-            Spacer(minLength: 6)
-            Text("残留")
-                .font(.system(size: 10)).foregroundStyle(T.text3)
-                .frame(width: 56, alignment: .trailing)
-            sortButton("体积", .size, width: 64)
-            sortButton("最后使用", .lastUsed, width: 88)
-            Color.clear.frame(width: 14)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(T.layer1)
-    }
-
-    private func sortButton(_ title: String, _ key: SortKey,
-                            width: CGFloat? = nil,
-                            alignment: Alignment = .trailing) -> some View {
-        Button { ui.sortKey = key } label: {
-            HStack(spacing: 2) {
-                Text(title)
-                if ui.sortKey == key {
-                    Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
-                }
-            }
-            .font(.system(size: 10, weight: ui.sortKey == key ? .medium : .regular))
-            .foregroundStyle(ui.sortKey == key ? T.text1 : T.text3)
-            .frame(width: width, alignment: alignment)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func listRow(_ app: AppInfo) -> some View {
-        let isOpen = ui.selection == app.id
-        return HStack(spacing: 10) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path.path))
-                .resizable().frame(width: 17, height: 17)
-            Circle().fill(bucketColor(bucket(for: app.lastUsed))).frame(width: 6, height: 6)
-            Text(app.name)
-                .font(.system(size: 12)).foregroundStyle(T.text1)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            Text(app.leftoverSize > 0 ? humanSize(app.leftoverSize) : "—")
-                .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(T.text3)
-                .frame(width: 56, alignment: .trailing)
-            Text(humanSize(app.size))
-                .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(T.text2)
-                .frame(width: 64, alignment: .trailing)
-            Text(relativeDate(app.lastUsed))
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                .frame(width: 88, alignment: .trailing)
-            Color.clear.frame(width: 14)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 3)
-        .background(isOpen ? T.layer2 : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { ui.selection = app.id }
-        .contextMenu {
-            Button("查看详情") { ui.selection = app.id }
-            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([app.path]) }
             Divider()
-            Button("移到废纸篓") {
-                ui.selected = [app.id]
-                ui.confirmBatch = true
-            }
-        }
-        .help("\(app.name) · \(humanSize(app.size)) · \(bucketLabel(bucket(for: app.lastUsed)))")
-    }
 
-    private func toggle(_ id: String) {
-        if ui.selected.contains(id) { ui.selected.remove(id) } else { ui.selected.insert(id) }
-    }
-
-    private var batchBar: some View {
-        HStack(spacing: 10) {
-            Text("已选 \(ui.selected.count) 个 · \(humanSize(selectedSize))")
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.text1)
-            Toggle("含残留", isOn: $ui.batchWithLeftovers)
-                .toggleStyle(.checkbox).controlSize(.mini)
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
-            Spacer()
-            Button("取消") { ui.selected.removeAll() }
-                .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { ui.confirmBatch = true }
-                .buttonStyle(GhostButtonStyle(destructive: true))
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(T.layer1)
-        .overlay(alignment: .top) { Divider().overlay(T.border1) }
-    }
-
-    // MARK: - orphan cleanup
-
-    private var orphanSelectionCount: Int { inv.orphans.filter { $0.checked }.count }
-    private var orphanSelectionSize: Int64 { inv.orphans.filter { $0.checked }.reduce(0) { $0 + $1.size } }
-
-    private var orphansArea: some View {
-        VStack(spacing: 0) {
-            orphanHeader
-            Divider().overlay(T.border1)
-            if inv.orphans.isEmpty {
-                VStack(spacing: 9) {
-                    if inv.scanningOrphans { ProgressView().controlSize(.small) }
-                    Text(inv.scanningOrphans
-                         ? (inv.orphanStatus.isEmpty ? "扫描残留目录…" : inv.orphanStatus)
-                         : "没有发现可清理的残留目录")
-                        .font(.system(size: 12)).foregroundStyle(T.text3)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(inv.orphans) { item in
-                    orphanRow(item)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-                }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-            }
-            if orphanSelectionCount > 0 { orphanBar }
-        }
-        .frame(minWidth: 560)
-        .background(T.bgBase)
-    }
-
-    private var orphanHeader: some View {
-        HStack(spacing: 9) {
-            Text("残留目录").font(.system(size: 11, weight: .medium)).foregroundStyle(T.text3)
-            Text("\(inv.orphans.count) 项 · \(humanSize(inv.orphans.reduce(0) { $0 + $1.size }))")
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
-            Spacer(minLength: 6)
-            Button("只选应用残留") {
-                for i in inv.orphans.indices where inv.orphans[i].kind == .app {
-                    inv.orphans[i].checked = true
-                }
-            }
-            .buttonStyle(GhostButtonStyle())
-            Button { inv.scanOrphans() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(GhostButtonStyle())
-            .disabled(inv.scanningOrphans)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(T.layer1)
-    }
-
-    private func orphanRow(_ item: OrphanItem) -> some View {
-        let tint = Color(nsColor: nsColor(item.kind.tint))
-        return HStack(spacing: 10) {
-            Toggle("", isOn: Binding(
-                get: { item.checked },
-                set: { v in
-                    if let i = inv.orphans.firstIndex(where: { $0.id == item.id }) {
-                        inv.orphans[i].checked = v
-                    }
-                }))
-            .toggleStyle(.checkbox).labelsHidden().controlSize(.mini)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(.system(size: 12)).foregroundStyle(T.text1)
-                    .lineLimit(1).truncationMode(.middle)
-                Text(item.parent).font(.system(size: 9.5)).foregroundStyle(T.text3).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Text(item.kind.rawValue)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(tint.opacity(0.12), in: Capsule())
-            Text(humanSize(item.size))
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(T.text2)
-                .frame(width: 64, alignment: .trailing)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 3)
-        .background(item.checked ? T.accent.opacity(0.05) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if let i = inv.orphans.firstIndex(where: { $0.id == item.id }) {
-                inv.orphans[i].checked.toggle()
-            }
-        }
-        .contextMenu {
-            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-        }
-        .help(item.url.path)
-    }
-
-    private var orphanBar: some View {
-        HStack(spacing: 10) {
-            Text("已选 \(orphanSelectionCount) 项 · \(humanSize(orphanSelectionSize))")
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.text1)
-            Spacer()
-            Button("取消") { for i in inv.orphans.indices { inv.orphans[i].checked = false } }
-                .buttonStyle(GhostButtonStyle())
-            Button("清理") { ui.confirmOrphans = true }
-                .buttonStyle(GhostButtonStyle(destructive: true))
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(T.layer1)
-        .overlay(alignment: .top) { Divider().overlay(T.border1) }
-    }
-
-    // MARK: - live monitor
-
-    private var liveArea: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text("运行状态").font(.system(size: 11, weight: .medium)).foregroundStyle(T.text3)
-                Text("每 2.5 秒刷新 · 按 CPU 排序").font(.system(size: 10)).foregroundStyle(T.text3)
-                Spacer(minLength: 6)
-                if monitor.active { ProgressView().controlSize(.mini) }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(T.layer1)
-
-            HStack(spacing: 8) {
-                liveMetric("负载 (1/5/15 分钟)",
-                           String(format: "%.1f · %.1f · %.1f", monitor.load1, monitor.load5, monitor.load15),
-                           T.text1)
-                liveMetric("内存",
-                           "\(humanSize(monitor.memUsed)) / \(humanSize(monitor.memTotal))",
-                           ratioColor(monitor.memUsed, monitor.memTotal, 0.85))
-                liveMetric("Swap",
-                           "\(humanSize(monitor.swapUsed)) / \(humanSize(monitor.swapTotal))",
-                           ratioColor(monitor.swapUsed, monitor.swapTotal, 0.6))
-            }
-            .padding(12)
-
-            Divider().overlay(T.border1)
-
-            if monitor.groups.isEmpty {
-                Text("采样中…").font(.system(size: 12)).foregroundStyle(T.text3)
+            if inv.cleanupRecords.isEmpty {
+                ContentUnavailableView("暂无清理记录",
+                                       systemImage: "clock.badge.checkmark",
+                                       description: Text("你通过应用透视移入废纸篓的记录会保存在这里"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(monitor.groups) { g in
-                    liveRow(g)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                List(inv.cleanupRecords) { rec in
+                    HStack(spacing: 10) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .foregroundStyle(T.green)
+                            .frame(width: 24, height: 24)
+                            .background(T.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rec.title)
+                                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
+                            Text("\(rec.itemCount) 项 · \(relativeDate(rec.date))")
+                                .font(.system(size: 10.5)).foregroundStyle(T.text3)
+                        }
+                        Spacer()
+                        Text(humanSize(rec.bytes))
+                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(T.green)
+                    }
+                    .padding(.vertical, 3)
                 }
                 .listStyle(.inset)
-                .scrollContentBackground(.hidden)
             }
-        }
-        .frame(minWidth: 560)
-        .background(T.bgBase)
-    }
 
-    private func ratioColor(_ used: Int64, _ total: Int64, _ threshold: Double) -> Color {
-        guard total > 0 else { return T.text1 }
-        return Double(used) / Double(total) > threshold ? T.red : T.text1
-    }
-
-    private func liveMetric(_ title: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10)).foregroundStyle(T.text3)
-            Text(value).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(color)
-                .lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 11).padding(.vertical, 8)
-        .background(T.layer2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(T.border1, lineWidth: 1))
-    }
-
-    private func liveRow(_ g: RunningGroup) -> some View {
-        let cpuColor: Color = g.cpu > 50 ? T.red : (g.cpu > 20 ? T.amber : T.accent)
-        return HStack(spacing: 10) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: g.path))
-                .resizable().frame(width: 17, height: 17)
-            Text(g.name).font(.system(size: 12)).foregroundStyle(T.text1)
-                .lineLimit(1).truncationMode(.middle)
-            Text("\(g.procs) 进程").font(.system(size: 9.5)).foregroundStyle(T.text3)
-            Spacer(minLength: 8)
-            ZStack(alignment: .leading) {
-                Capsule().fill(T.layer3).frame(width: 70, height: 4)
-                Capsule().fill(cpuColor)
-                    .frame(width: max(2, 70 * min(CGFloat(g.cpu) / 100, 1)), height: 4)
-            }
-            Text(String(format: "%.1f%%", g.cpu))
-                .font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(cpuColor)
-                .frame(width: 48, alignment: .trailing)
-            Text(humanSize(g.rss))
-                .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(T.text2)
-                .frame(width: 62, alignment: .trailing)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 3)
-        .contextMenu {
-            Button("在访达中显示") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: g.path)])
-            }
-        }
-    }
-
-    // MARK: - launch items
-
-    private var launchArea: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text("启动项").font(.system(size: 11, weight: .medium)).foregroundStyle(T.text3)
-                Text("\(inv.launchItems.count) 个 · 运行中 \(inv.launchItems.filter { $0.running }.count)")
-                    .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                Spacer(minLength: 6)
-                if inv.scanningLaunch {
-                    ProgressView().controlSize(.mini)
-                }
-                Button { inv.scanLaunchItems() } label: {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+            HStack {
+                Button("打开废纸篓") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: NSHomeDirectory() + "/.Trash"))
                 }
                 .buttonStyle(GhostButtonStyle())
-                .disabled(inv.scanningLaunch)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(T.layer1)
-
-            Divider().overlay(T.border1)
-
-            List(inv.launchItems) { item in
-                launchRow(item)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-            }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-
-            Text("只读项需要管理员权限；用户代理可直接开关。关闭会把启动项从当前会话卸载并标记为禁用。")
-                .font(.system(size: 10)).foregroundStyle(T.text3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(T.layer1)
-                .overlay(alignment: .top) { Divider().overlay(T.border1) }
-        }
-        .frame(minWidth: 560)
-        .background(T.bgBase)
-    }
-
-    private func launchRow(_ item: LaunchItem) -> some View {
-        let statusColor = item.disabled ? T.text3 : (item.running ? T.green : T.text3)
-        let statusText = item.disabled ? "已禁用" : (item.running ? "运行中" : "已停止")
-        return HStack(spacing: 10) {
-            Toggle("", isOn: Binding(
-                get: { !item.disabled },
-                set: { v in
-                    if let i = inv.launchItems.firstIndex(where: { $0.id == item.id }) {
-                        inv.launchItems[i].disabled = !v
-                    }
-                    Inventory.setLaunchItem(item, enabled: v)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { inv.scanLaunchItems() }
-                }))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .labelsHidden()
-            .disabled(!item.canToggle)
-            .opacity(item.canToggle ? 1 : 0.35)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.label)
-                    .font(.system(size: 12)).foregroundStyle(T.text1)
-                    .lineLimit(1).truncationMode(.middle)
-                Text(item.program.isEmpty ? item.plist.lastPathComponent : item.program)
-                    .font(.system(size: 9.5)).foregroundStyle(T.text3)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-
-            Spacer(minLength: 8)
-
-            Text(item.scope.rawValue)
-                .font(.system(size: 9.5, weight: .medium)).foregroundStyle(T.text3)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(T.layer2, in: Capsule())
-
-            HStack(spacing: 5) {
-                Circle().fill(statusColor).frame(width: 6, height: 6)
-                Text(statusText).font(.system(size: 10)).foregroundStyle(statusColor)
-                    .frame(width: 42, alignment: .leading)
-            }
-
-            Text(item.rss > 0 ? humanSize(item.rss) : "—")
-                .font(.system(size: 10.5)).foregroundStyle(T.text2)
-                .frame(width: 58, alignment: .trailing)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 3)
-        .contextMenu {
-            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.plist]) }
-        }
-        .help(item.plist.path)
-    }
-
-    // MARK: - right rail
-
-    private var rail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let app = selectedApp { detail(app) } else { overview }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(width: 366)
-        .background(T.layer1)
-    }
-
-    private var overview: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            sectionTitle("概览")
-
-            HStack(spacing: 8) {
-                metric("App 总数", "\(inv.apps.count)")
-                metric("占用空间", humanSize(totalSize))
-            }
-            HStack(spacing: 8) {
-                metric("残留数据", humanSize(inv.apps.reduce(0) { $0 + $1.leftoverSize }))
-                metric("从未用过", "\(inv.apps.filter { $0.lastUsed == nil }.count)")
-            }
-
-            VStack(alignment: .leading, spacing: 9) {
-                sectionTitle("按最后使用时间着色")
-                ForEach([UsageBucket.recent, .week, .month, .old, .never], id: \.rawValue) { b in
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(bucketColor(b)).frame(width: 10, height: 10)
-                        Text(bucketLabel(b)).font(.system(size: 11.5)).foregroundStyle(T.text2)
-                        Spacer()
-                        Text("\(inv.apps.filter { bucket(for: $0.lastUsed) == b }.count)")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(T.text3)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                sectionTitle("占用最多")
-                ForEach(Array(inv.apps.prefix(7))) { app in
-                    Button { ui.selection = app.id } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 8) {
-                                Text(app.name).font(.system(size: 11.5)).foregroundStyle(T.text1).lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(humanSize(app.size)).font(.system(size: 10.5)).foregroundStyle(T.text3)
-                            }
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(T.layer3).frame(height: 4)
-                                    Capsule().fill(T.accent.opacity(0.65))
-                                        .frame(width: max(3, g.size.width * CGFloat(app.size) / CGFloat(max(inv.apps.first?.size ?? 1, 1))), height: 4)
-                                }
-                            }
-                            .frame(height: 4)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if !suggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 6) {
-                        sectionTitle("建议清理")
-                        Text("(suggestions.count) 个 · (humanSize(suggestions.reduce(0) { $0 + $1.app.size }))")
-                            .font(.system(size: 10)).foregroundStyle(T.text3)
-                        Spacer(minLength: 4)
-                        Button("全选并查看") {
-                            ui.selected = Set(suggestions.map { $0.app.id })
-                            ui.viewMode = .list
-                        }
+                Spacer()
+                if !inv.cleanupRecords.isEmpty {
+                    Button("清空记录") { inv.clearCleanupHistory() }
                         .buttonStyle(GhostButtonStyle())
-                    }
-                    ForEach(suggestions.prefix(5)) { s in
-                        Button {
-                            ui.selection = s.app.id
-                            ui.viewMode = .list
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(s.app.name)
-                                        .font(.system(size: 11.5)).foregroundStyle(T.text1)
-                                        .lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 4)
-                                    Text(humanSize(s.app.size))
-                                        .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                                }
-                                HStack(spacing: 4) {
-                                    ForEach(s.reasons, id: \.self) { r in
-                                        Text(r)
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(T.text3)
-                                            .padding(.horizontal, 5).padding(.vertical, 1)
-                                            .background(T.layer3, in: Capsule())
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Divider().overlay(T.border1)
-            }
-
-            Text("点击左侧色块查看 App 详情，可卸载并清走残留数据。")
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func detail(_ app: AppInfo) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path.path))
-                    .resizable().frame(width: 38, height: 38)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(app.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(T.text1)
-                        .lineLimit(1)
-                    Text("v\(app.version) · \(humanSize(app.size))")
-                        .font(.system(size: 11)).foregroundStyle(T.text3)
-                }
-                Spacer(minLength: 4)
-                Button { ui.selection = nil } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(GhostButtonStyle())
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                metaRow("最后使用", relativeDate(app.lastUsed))
-                metaRow("占用空间", humanSize(app.size))
-                metaRow("标识符", app.bundleID.isEmpty ? "未知" : app.bundleID)
-            }
-
-            HStack(spacing: 6) {
-                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([app.path]) }
-                    .buttonStyle(GhostButtonStyle())
-                Button("打开") { NSWorkspace.shared.open(app.path) }
-                    .buttonStyle(GhostButtonStyle())
-            }
-
-            Divider().overlay(T.border1)
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    sectionTitle("残留数据")
-                    Spacer()
-                    Text(humanSize(app.leftoverSize))
-                        .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                }
-                if app.leftovers.isEmpty {
-                    Text("没有发现可清理的残留目录").font(.system(size: 11)).foregroundStyle(T.text3)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(app.leftovers.enumerated()), id: \.element.id) { idx, lo in
-                            leftoverRow(lo)
-                            if idx != app.leftovers.count - 1 {
-                                Divider().overlay(T.border1).padding(.leading, 22)
-                            }
-                        }
-                    }
                 }
             }
-
-            Button {
-                ui.pending = app
-                ui.confirmDelete = true
-            } label: {
-                Label("移到废纸篓", systemImage: "trash")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(GhostButtonStyle(destructive: true))
-            .disabled(app.isSystem)
-
-            if !inv.fullDiskAccess {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "lock.shield").font(.system(size: 12)).foregroundStyle(T.amber)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("容器体积未统计").font(.system(size: 11, weight: .medium)).foregroundStyle(T.text1)
-                        Text("读取 ~/Library/Containers 需要「完全磁盘访问权限」。")
-                            .font(.system(size: 10.5)).foregroundStyle(T.text3)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("打开隐私设置") {
-                            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                                NSWorkspace.shared.open(u)
-                            }
-                        }
-                        .buttonStyle(GhostButtonStyle())
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background(T.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(T.amber.opacity(0.20), lineWidth: 1))
-            }
-
-            Text("操作会先把文件放进废纸篓，可随时恢复。")
-                .font(.system(size: 10)).foregroundStyle(T.text3)
         }
+        .padding(18)
+        .frame(width: 480, height: 400)
     }
 
-    private func leftoverRow(_ lo: Leftover) -> some View {
-        HStack(spacing: 9) {
-            Toggle("", isOn: Binding(
-                get: { ui.checked.contains(lo.id) },
-                set: { v in if v { ui.checked.insert(lo.id) } else { ui.checked.remove(lo.id) } }))
-            .toggleStyle(.checkbox).labelsHidden().controlSize(.mini)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(lo.name).font(.system(size: 11)).foregroundStyle(T.text1)
-                    .lineLimit(1).truncationMode(.middle)
-                Text(lo.url.deletingLastPathComponent().lastPathComponent)
-                    .font(.system(size: 9.5)).foregroundStyle(T.text3)
-            }
-            Spacer(minLength: 4)
-            Text(lo.size == 0 ? "需授权" : humanSize(lo.size))
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
-        }
-        .padding(.vertical, 7)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if ui.checked.contains(lo.id) { ui.checked.remove(lo.id) } else { ui.checked.insert(lo.id) }
-        }
-    }
+    // MARK: - Actions
 
-    private func sectionTitle(_ s: String) -> some View {
-        Text(s).font(.system(size: 11, weight: .medium)).foregroundStyle(T.text3)
-    }
-
-    private func metric(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10)).foregroundStyle(T.text3)
-            Text(value).font(.system(size: 16, weight: .semibold)).foregroundStyle(T.text1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 11).padding(.vertical, 9)
-        .background(T.layer2, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(T.border1, lineWidth: 1))
-    }
-
-    private func metaRow(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(k).font(.system(size: 10.5)).foregroundStyle(T.text3)
-                .frame(width: 52, alignment: .leading)
-            Text(v).font(.system(size: 11.5)).foregroundStyle(T.text2)
-                .textSelection(.enabled).lineLimit(2)
-            Spacer(minLength: 0)
-        }
-    }
-
-    // MARK: - actions
-
-    private func performOrphanCleanup() {
-        let urls = inv.orphans.filter { $0.checked }.map { $0.url }
+    func performOrphanCleanup() {
+        let picked = inv.orphans.filter { $0.checked }
+        let urls = picked.map { $0.url }
+        let bytes = picked.reduce(0) { $0 + $1.size }
         let res = Trash.moveToTrash(urls)
-        ui.toast = res.failed == 0
-            ? "已清理：\(res.ok) 项"
-            : "成功 \(res.ok) 项，失败 \(res.failed) 项"
+        if res.ok > 0 {
+            inv.recordCleanup(title: "清理残留目录", itemCount: res.ok, bytes: bytes)
+        }
+        showToast(res.failed == 0
+                  ? "已清理 \(res.ok) 项残留（\(humanSize(bytes))）"
+                  : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                  showTrashButton: res.ok > 0,
+                  isWarning: res.failed > 0)
         inv.scanOrphans()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { ui.toast = nil }
     }
 
-    private func performBatchDelete() {
-        var urls: [URL] = []
-        for app in selectedApps {
-            urls.append(app.path)
-            if ui.batchWithLeftovers { urls += app.leftovers.map { $0.url } }
+    func performDevCacheCleanup(_ item: DevCacheItem) {
+        let res = Trash.moveToTrash([item.url])
+        if res.ok > 0 {
+            inv.recordCleanup(title: "清理 \(item.name)", itemCount: 1, bytes: item.size)
         }
-        let res = Trash.moveToTrash(urls)
-        ui.toast = res.failed == 0
-            ? "已移到废纸篓：\(res.ok) 项"
-            : "成功 \(res.ok) 项，失败 \(res.failed) 项（App 可能正在运行）"
-        ui.selected.removeAll()
-        ui.checked.removeAll()
-        inv.scan()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { ui.toast = nil }
+        showToast(res.failed == 0
+                  ? "已清理 \(item.name)（\(humanSize(item.size))）"
+                  : "清理 \(item.name) 失败，可能正被进程占用",
+                  showTrashButton: res.ok > 0,
+                  isWarning: res.failed > 0)
+        ui.pendingDevCache = nil
+        inv.scanDevCaches()
     }
 
-    private func performDelete(_ app: AppInfo) {
-        var urls = [app.path]
-        urls += app.leftovers.filter { ui.checked.contains($0.id) }.map { $0.url }
+    func performCacheCleanup(_ app: AppInfo) {
+        let urls = app.cacheLeftovers.map { $0.url }
+        let bytes = app.cacheSize
         let res = Trash.moveToTrash(urls)
-        ui.toast = res.failed == 0
-            ? "已移到废纸篓：\(res.ok) 项"
-            : "成功 \(res.ok) 项，失败 \(res.failed) 项（App 可能正在运行）"
-        ui.selection = nil
-        ui.checked.removeAll()
+        if res.ok > 0 {
+            inv.recordCleanup(title: "清理「\(app.name)」缓存", itemCount: res.ok, bytes: bytes)
+        }
+        showToast(res.failed == 0
+                  ? "已清理「\(app.name)」缓存：\(humanSize(bytes))"
+                  : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                  showTrashButton: res.ok > 0,
+                  isWarning: res.failed > 0)
+        ui.pendingCacheApp = nil
         inv.scan()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { ui.toast = nil }
+    }
+
+    func performResetApp(_ app: AppInfo) {
+        let targets = app.leftovers.filter { !$0.restricted && $0.size > 0 }
+        let urls = targets.map { $0.url }
+        let bytes = targets.reduce(0) { $0 + $1.size }
+        SystemMonitor.terminateAndWait(bundlePaths: [app.path.path]) {
+            let res = Trash.moveToTrash(urls)
+            if res.ok > 0 {
+                self.inv.recordCleanup(title: "重置「\(app.name)」配置", itemCount: res.ok, bytes: bytes)
+            }
+            self.showToast(res.failed == 0
+                           ? "已重置「\(app.name)」配置与数据（\(humanSize(bytes))）"
+                           : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                           showTrashButton: res.ok > 0,
+                           isWarning: res.failed > 0)
+            self.ui.pendingResetApp = nil
+            self.inv.scan()
+        }
+    }
+
+    func performLargeFilesCleanup() {
+        let picked = inv.largeFiles.filter { $0.checked }
+        let urls = picked.map { $0.url }
+        let bytes = picked.reduce(0) { $0 + $1.size }
+        let res = Trash.moveToTrash(urls)
+        if res.ok > 0 {
+            inv.recordCleanup(title: "清理 \(res.ok) 个大文件", itemCount: res.ok, bytes: bytes)
+        }
+        showToast(res.failed == 0
+                  ? "已清理 \(res.ok) 个大文件（\(humanSize(bytes))）"
+                  : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                  showTrashButton: res.ok > 0,
+                  isWarning: res.failed > 0)
+        inv.scanLargeFiles()
+    }
+
+    func performAllCacheCleanup() {
+        let urls = inv.allCacheURLs
+        let size = inv.totalCacheSize
+        let res = Trash.moveToTrash(urls)
+        if res.ok > 0 {
+            inv.recordCleanup(title: "一键清理应用缓存", itemCount: res.ok, bytes: size)
+        }
+        showToast(res.failed == 0
+                  ? "已释放应用缓存：\(humanSize(size))"
+                  : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                  showTrashButton: res.ok > 0,
+                  isWarning: res.failed > 0)
+        inv.scan()
+    }
+
+    func performBatchDelete() {
+        let targets = selectedApps
+        let paths = targets.map { $0.path.path }
+        let expectedBytes = selectedSize
+        let withLeftovers = ui.batchWithLeftovers
+        SystemMonitor.terminateAndWait(bundlePaths: paths) {
+            var urls: [URL] = []
+            for app in targets {
+                urls.append(app.path)
+                if withLeftovers { urls += app.leftovers.map { $0.url } }
+            }
+            let res = Trash.moveToTrash(urls)
+            if res.ok > 0 {
+                self.inv.recordCleanup(title: "批量卸载 \(targets.count) 个应用", itemCount: res.ok, bytes: expectedBytes)
+            }
+            self.showToast(res.failed == 0
+                           ? "已移到废纸篓：\(res.ok) 项（\(humanSize(expectedBytes))）"
+                           : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                           showTrashButton: res.ok > 0,
+                           isWarning: res.failed > 0)
+            self.ui.selected.removeAll()
+            self.ui.checked.removeAll()
+            self.inv.scan()
+        }
+    }
+
+    func performDelete(_ app: AppInfo) {
+        let checkedLeftovers = app.leftovers.filter { ui.checked.contains($0.id) }
+        let expectedBytes = app.size + checkedLeftovers.reduce(0) { $0 + $1.size }
+        let withAgents = ui.deleteWithLaunchItems
+        SystemMonitor.terminateAndWait(bundlePaths: [app.path.path]) {
+            var urls = [app.path]
+            urls += checkedLeftovers.map { $0.url }
+            if withAgents {
+                let userAgents = self.inv.launchItems(for: app).filter { $0.canToggle }
+                for agent in userAgents {
+                    Inventory.setLaunchItem(agent, enabled: false)
+                    urls.append(agent.plist)
+                }
+            }
+            let res = Trash.moveToTrash(urls)
+            if res.ok > 0 {
+                self.inv.recordCleanup(title: "卸载「\(app.name)」", itemCount: res.ok, bytes: expectedBytes)
+            }
+            self.showToast(res.failed == 0
+                           ? "已移到废纸篓：\(app.name)（\(humanSize(expectedBytes))）"
+                           : "成功 \(res.ok) 项，失败 \(res.failed) 项",
+                           showTrashButton: res.ok > 0,
+                           isWarning: res.failed > 0)
+            self.ui.selection = nil
+            self.ui.checked.removeAll()
+            self.inv.scan()
+            self.inv.scanLaunchItems()
+        }
     }
 }
 

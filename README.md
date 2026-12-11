@@ -1,8 +1,8 @@
 # AppLens · 应用透视
 
-A small native macOS utility that shows **what is installed on your Mac, how much space it really takes, when you last used it, what it left behind, and what is running right now** — then lets you remove things safely.
+A lightweight, native macOS utility that shows **what is installed on your Mac, how much space it really takes, when you last used it, what caches or leftovers it left behind, and what is running right now** — then lets you clean up safely via the Trash.
 
-Built with SwiftUI, no third-party dependencies, single `swiftc` build.
+Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
 ![AppLens icon](Assets/icon-1024.png)
 
@@ -14,32 +14,28 @@ They are built by GitHub Actions on a macOS runner (`.github/workflows/release.y
 The app is **ad-hoc signed, not notarized**, so the first launch will be blocked by Gatekeeper: right-click the app → **Open**, or run
 `xattr -dr com.apple.quarantine /Applications/AppLens.app`.
 
-Latest DMG: **[AppLens-1.0.3.dmg](https://github.com/Gavince/AppLens/releases/latest)** — open it and drag `AppLens.app` onto the `Applications` shortcut.
-
-Build the disk image yourself with `./make-dmg.sh` (writes `build/AppLens-<version>.dmg` plus a SHA-256 file).
-
-## Releasing
+Build the disk image yourself:
 
 ```bash
-./release.sh 1.2.0               # bump, build, commit, tag, push → CI publishes the DMG
-./release.sh 1.2.0 --dry-run     # same checks and build, but nothing is pushed
+./make-dmg.sh                 # native architecture
+./make-dmg.sh 1.1.0 --universal  # arm64 + x86_64 Universal Binary
 ```
-
-The script refuses to run on a dirty tree or a version that already has a tag.
 
 ## Features
 
-**Volume map** — a squarified treemap of your installed apps. Only the largest 14 get their own tile; the rest collapse into one "others" tile, so the view stays readable. Each tile has a small colored bar for recency.
+**Space overview (`⌘1`)** — Apple-native storage dashboard showing real Macintosh HD capacity with a segmented storage bar, one-click safe cache cleanup, stale-app suggestions, uninstalled leftovers, a dedicated **developer & large-cache inspector** (Xcode DerivedData, iOS DeviceSupport, CoreSimulator, Homebrew, npm/pnpm, pip/uv, HuggingFace, Docker), and cumulative cleanup history.
 
-**List view** — sortable by name / size / last used, with native multi-selection (`⌘A`, `⌘`-click, `⇧`-range) and batch removal.
+**Volume map (`⌘2`)** — a squarified treemap with adaptive card density, app icons, hover focus dimming, context menus, and multi-level pagination drill-down for long-tail apps.
 
-**Leftover cleanup** — scans `~/Library` (Application Support, Caches, Containers, Group Containers, Preferences …) for directories that no longer belong to an installed app, classified as *app leftover*, *dev tool*, *shared vendor* or *unknown*. Nothing is pre-selected.
+**App list (`⌘3`)** — two-line cards with Mach-O architecture detection (`Apple Silicon` / `Intel` / `Universal`), install source badges (`App Store` / `Homebrew` / manual), cache-only cleanup, bidirectional sorting across all columns, native multi-selection (`⌘A`, `⌘`-click, `⇧`-range), and automatic graceful quit before trashing running apps.
 
-**Launch items** — reads `~/Library/LaunchAgents`, `/Library/LaunchAgents` and `/Library/LaunchDaemons`, shows whether each agent is running and how much memory it holds, and can toggle user-level agents (`launchctl enable/disable` + `bootstrap/bootout`).
+**Leftover cleanup (`⌘4`)** — scans `~/Library` (Application Support, Caches, Containers, Group Containers, Preferences …) for directories that no longer belong to an installed app, classified as *app leftover*, *dev tool*, *shared vendor*, or *unknown*, with directory content previews, risk explanations, and an ignore whitelist. Nothing is pre-selected.
 
-**Live monitor** — load average, memory and swap, plus running apps aggregated per bundle with **instantaneous** CPU (delta of cumulative CPU time between samples, not `ps`'s lifetime average).
+**Launch items (`⌘5`)** — reads `~/Library/LaunchAgents`, `/Library/LaunchAgents`, and `/Library/LaunchDaemons`, links each item back to its parent app, explains its behavior in plain language, toggles user-level agents (`launchctl`), and optionally disables/removes user agents when uninstalling an app.
 
-**Smart suggestions** — stale + large + not running + no background item ⇒ safe-to-remove candidates, each with its reasons listed.
+**Live monitor (`⌘6`)** — plain-language CPU & memory health assessment, load/memory/swap sparklines, and running apps aggregated per bundle with **instantaneous** CPU (delta of cumulative CPU time between samples) plus Quit / Force Quit actions.
+
+**Optional menu bar monitor** — toggleable in Settings (`⌘,`) via native `MenuBarExtra` to glance at Macintosh HD free space, memory/CPU health, and top active apps from the menu bar.
 
 ## Requirements
 
@@ -49,7 +45,8 @@ The script refuses to run on a dirty tree or a version that already has a tag.
 ## Build & run
 
 ```bash
-./build.sh
+./build.sh              # native architecture
+./build.sh --universal  # arm64 + x86_64 Universal Binary
 open AppLens.app
 ```
 
@@ -63,33 +60,44 @@ The bundle is ad-hoc signed, so the first launch after copying may need **right-
 
 ## Permissions
 
-`~/Library/Containers` is protected by TCC. Without **Full Disk Access**, container sizes cannot be read; the app detects this and shows a hint with a shortcut to System Settings.
+`~/Library/Containers` is protected by TCC. Without **Full Disk Access**, container sizes cannot be read; the app detects this and shows a banner with shortcuts to System Settings and live re-checking.
 
-macOS may also ask for **App Management** / automation permissions when the app moves something to the trash — it always uses the Trash, never `rm`.
+macOS may also ask for **App Management** / automation permissions when moving apps to the Trash — AppLens always uses the Trash, never `rm`.
 
 ## Keyboard shortcuts
 
 | Key | Action |
 |---|---|
-| `⌘1`–`⌘5` | Volume map / List / Leftovers / Launch items / Live monitor |
-| `⌘R` | Rescan |
-| `⌘F` | Search |
+| `⌘1`–`⌘7` | My Mac / Space overview / Volume map / App list / Leftovers / Launch items / Live monitor |
+| `⌘R` | Rescan apps, caches, and launch items |
+| `⌘F` | Search current view |
 | `⌘B` | Toggle sidebar |
 | `⌘⌫` | Move selection to Trash |
+| `Esc` | Step back in Treemap / close inspector / clear selection |
 | `⌘,` | Settings |
 
 ## Layout
 
 ```
 Sources/
-  Main.swift      app entry, window, settings scene
-  Model.swift     scanning, leftover matching, launch items, live sampling
-  Views.swift     all screens
-  Layout.swift    squarified treemap algorithm
-  Theme.swift     semantic colors and button styles
-  Settings.swift  preferences window
+  Main.swift               app entry, window, settings scene, optional MenuBarExtra
+  Model.swift              inventory scanning, Mach-O arch & Homebrew detection, leftovers, dev caches
+  Storage.swift            icon cache, DiskSpace, cleanup history, ignore lists, Trash helpers
+  SystemMonitor.swift      live process/CPU/memory/swap sampling & graceful app termination
+  Views.swift              navigation shell, global search, dialogs, toast, cleanup history sheet
+  DashboardView.swift      space overview dashboard & developer cache section
+  TreemapView.swift        paginated squarified treemap with focus dimming
+  AppListView.swift        two-line sortable app list & batch actions
+  OrphansView.swift        uninstalled leftover scanner & category filters
+  LaunchItemsView.swift    launch agents/daemons list & status filters
+  LiveMonitorView.swift    live monitor & native SwiftUI sparklines
+  InspectorView.swift      app detail, batch summary, and overview rail
+  ContextInspectors.swift  context-aware inspector panels for orphans, launch items, and live monitor
+  Layout.swift             squarified treemap algorithm
+  Theme.swift              semantic Apple-native colors, SurfaceCard, SegmentedStorageBar, button styles
+  Settings.swift           preferences window (thresholds, menu bar toggle, whitelist management)
 Assets/
-  AppLens.icns    app icon
+  AppLens.icns             app icon
 ```
 
 ## Notes & limits
@@ -102,4 +110,3 @@ Assets/
 ## License
 
 MIT
-
