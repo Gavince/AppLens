@@ -6,6 +6,16 @@ Built with SwiftUI, no third-party dependencies, single `swiftc` build.
 
 ![AppLens icon](Assets/icon-1024.png)
 
+## Download
+
+Prebuilt disk images are attached to [Releases](https://github.com/Gavince/AppLens/releases).
+They are built by GitHub Actions on a macOS runner (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
+
+The app is **ad-hoc signed, not notarized**, so the first launch will be blocked by Gatekeeper: right-click the app → **Open**, or run
+`xattr -dr com.apple.quarantine /Applications/AppLens.app`.
+
+Build the disk image yourself with `./make-dmg.sh` (writes `build/AppLens-<version>.dmg` plus a SHA-256 file).
+
 ## Features
 
 **Volume map** — a squarified treemap of your installed apps. Only the largest 14 get their own tile; the rest collapse into one "others" tile, so the view stays readable. Each tile has a small colored bar for recency.
@@ -81,3 +91,4 @@ Assets/
 ## License
 
 MIT
+
