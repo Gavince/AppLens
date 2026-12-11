@@ -18,6 +18,15 @@ Latest DMG: **[AppLens-1.0.3.dmg](https://github.com/Gavince/AppLens/releases/la
 
 Build the disk image yourself with `./make-dmg.sh` (writes `build/AppLens-<version>.dmg` plus a SHA-256 file).
 
+## Releasing
+
+```bash
+./release.sh 1.2.0               # bump, build, commit, tag, push → CI publishes the DMG
+./release.sh 1.2.0 --dry-run     # same checks and build, but nothing is pushed
+```
+
+The script refuses to run on a dirty tree or a version that already has a tag.
+
 ## Features
 
 **Volume map** — a squarified treemap of your installed apps. Only the largest 14 get their own tile; the rest collapse into one "others" tile, so the view stays readable. Each tile has a small colored bar for recency.
