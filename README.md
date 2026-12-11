@@ -14,6 +14,8 @@ They are built by GitHub Actions on a macOS runner (`.github/workflows/release.y
 The app is **ad-hoc signed, not notarized**, so the first launch will be blocked by Gatekeeper: right-click the app → **Open**, or run
 `xattr -dr com.apple.quarantine /Applications/AppLens.app`.
 
+A prebuilt archive is committed at [`dist/AppLens-1.0.zip`](dist/AppLens-1.0.zip) (SHA-256 in the adjacent `.sha256` file) — download, unzip, and drag `AppLens.app` into `/Applications`.
+
 Build the disk image yourself with `./make-dmg.sh` (writes `build/AppLens-<version>.dmg` plus a SHA-256 file).
 
 ## Features
