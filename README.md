@@ -1,112 +1,248 @@
-# AppLens · 应用透视
+# MacLens · 本机透视
 
-A lightweight, native macOS utility that shows **what is installed on your Mac, how much space it really takes, when you last used it, what caches or leftovers it left behind, and what is running right now** — then lets you clean up safely via the Trash.
+**简体中文** · [English](README.en.md)
 
-Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
+**MacLens —— 为 Mac AI 开发者打造的本机透视与资源管理工具。**
 
-![AppLens icon](Assets/icon-1024.png)
+## 产品定义
 
-## Download
+MacLens 围绕五个问题展开。
 
-Prebuilt disk images are attached to [Releases](https://github.com/Gavince/AppLens/releases).
-They are built by GitHub Actions on a macOS runner (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
+1. **我有什么？** 硬件、软件、开发环境、模型。
+2. **它们在哪里？** 文件、项目、数据集、安装路径。
+3. **谁在使用资源？** 进程、服务、模型、内存。
+4. **为什么出现问题？** 空间增长、内存压力、资源异常。
+5. **我该如何处理？** 定位、释放、卸载、优化。
 
-The app is **ad-hoc signed, not notarized**, so the first launch will be blocked by Gatekeeper: right-click the app → **Open**, or run
-`xattr -dr com.apple.quarantine /Applications/AppLens.app`.
+训练只是其中的一种使用场景。
 
-Build the disk image yourself:
+AppLens 使用 SwiftUI 原生开发，无第三方依赖，可直接用 `swiftc` 构建。
+
+<img src="Assets/icon-1024.png" alt="MacLens" width="128">
+
+## 下载
+
+从 [Releases](https://github.com/Gavince/AppLens/releases) 下载 DMG 安装包。推送 `v*` 标签时，GitHub Actions 会在 macOS 上运行 `.github/workflows/release.yml` 构建安装包。
+
+发布版可配置 Developer ID 签名和公证。本地构建在未指定签名身份时使用临时签名。也可以自行制作安装包。
 
 ```bash
-./make-dmg.sh                 # native architecture
-./make-dmg.sh 1.1.0 --universal  # arm64 + x86_64 Universal Binary
+./make-dmg.sh                    # 当前机器架构
+./make-dmg.sh 1.1.0 --universal  # arm64 和 x86_64 通用版本
 ```
 
-## Features
+## 功能
 
-**Space overview (`⌘1`)** — Apple-native storage dashboard showing real Macintosh HD capacity with a segmented storage bar, one-click safe cache cleanup, stale-app suggestions, uninstalled leftovers, a dedicated **developer & large-cache inspector** (Xcode DerivedData, iOS DeviceSupport, CoreSimulator, Homebrew, npm/pnpm, pip/uv, HuggingFace, Docker), and cumulative cleanup history.
+侧栏分为「我的 Mac」和「开发与 AI」。进入模块后，可在顶部切换视图。原来的数字快捷键仍可直达子页面。
 
-**Volume map (`⌘2`)** — a squarified treemap with adaptive card density, app icons, hover focus dimming, context menus, and multi-level pagination drill-down for long-tail apps.
+| 分组 | 入口 | 主要视图 |
+|---|---|---|
+| 我的 Mac | 本机透视 | 硬件与系统信息 |
+| 我的 Mac | 运行状态 | 系统与进程、服与端口 |
+| 我的 Mac | 存储空间 | 空间概览、应用体积图、大文件 |
+| 我的 Mac | 软件管理 | 全部、已安装、安装文件、启动项、卸载残留 |
+| 开发与 AI | 开发环境 | 虚拟环境、解释器、命令行软件 |
+| 开发与 AI | 开发项目 | 项目透视、AI 资产、项目瘦身 |
+| 开发与 AI | 模型管理 | 模型库、运行评估、推理测速 |
+| 开发与 AI | AI 用量 | 用量概览、开发工具、模型分析、账户管理 |
 
-**App list (`⌘3`)** — two-line cards with Mach-O architecture detection (`Apple Silicon` / `Intel` / `Universal`), install source badges (`App Store` / `Homebrew` / manual), cache-only cleanup, bidirectional sorting across all columns, native multi-selection (`⌘A`, `⌘`-click, `⇧`-range), and automatic graceful quit before trashing running apps.
+开发项目和开发环境共用扫描结果，60 秒内重新进入可复用最近的快照。按 ⌘R 可主动更新。项目瘦身默认使用相同的项目目录范围，独立检查依赖标记，支持临时指定单个目录。
 
-**Leftover cleanup (`⌘4`)** — scans `~/Library` (Application Support, Caches, Containers, Group Containers, Preferences …) for directories that no longer belong to an installed app, classified as *app leftover*, *dev tool*, *shared vendor*, or *unknown*, with directory content previews, risk explanations, and an ignore whitelist. Nothing is pre-selected.
+### 了解这台 Mac
 
-**Launch items (`⌘5`)** — reads `~/Library/LaunchAgents`, `/Library/LaunchAgents`, and `/Library/LaunchDaemons`, links each item back to its parent app, explains its behavior in plain language, toggles user-level agents (`launchctl`), and optionally disables/removes user agents when uninstalling an app.
+**本机透视（⌘1）**　查看芯片、内存、存储、macOS 版本和已检测到的开发工具。从这里可以直接进入空间概览、运行状态、训练监控和模型管理。
 
-**Live monitor (`⌘6`)** — plain-language CPU & memory health assessment, load/memory/swap sparklines, and running apps aggregated per bundle with **instantaneous** CPU (delta of cumulative CPU time between samples) plus Quit / Force Quit actions.
+**空间概览（⌘2）**　查看可用空间、项目产物、开发缓存和本地模型的占用变化。可与上次扫描或约一周前的记录对比，并检查扫描覆盖范围。历史记录保存在本机。清理结果分别显示移入废纸篓的大小和相关磁盘卷的可用容量。
 
-**Optional menu bar monitor** — toggleable in Settings (`⌘,`) via native `MenuBarExtra` to glance at Macintosh HD free space, memory/CPU health, and top active apps from the menu bar.
+**应用体积图（⌘3）**　用矩形面积呈现应用占用。支持悬停聚焦、右键操作、分页和逐层查看。
 
-## Requirements
+**大文件（⌘6）**　查找常用个人目录中的大文件，清理前可核对文件位置。
 
-- macOS 14 (Sonoma) or later
-- Xcode Command Line Tools (`xcode-select --install`)
+### 管理软件与开发环境
 
-## Build & run
+**软件管理（⌘4）**　统一搜索应用、下载的安装文件和启动项。查看安装路径、运行状态以及具有相同应用标识符的副本。扫描覆盖应用程序目录、下载目录和自选文件夹。已安装的应用和下载的磁盘映像会分别列出。
+
+**卸载预览**　可将符合条件的应用副本移到废纸篓。确认 Homebrew Caskroom 链接指向该副本时，AppLens 会提供卸载命令。也可定位厂商卸载工具、查看 macOS 安装收据标识。下载来源仅在本地元数据提供主机名时显示。卸载后可再次检查残留。
+
+**卸载残留（⌘5）**　扫描 `~/Library` 下的应用支持、缓存、容器、共享容器和偏好设置等目录。按应用残留、开发工具、厂商共享或未知分类，提供内容预览、风险说明和忽略列表。默认不勾选任何项目。
+
+**开发环境**　按包名、项目、路径或工具搜索 Python 环境、解释器和全局命令行工具。可添加项目目录。默认向下查找五层，已识别项目内可继续深入。按需检查 Conda、venv、pyenv、uv、Poetry、Homebrew、npm、pipx 等常用安装位置。按 ⌘R 刷新。
+
+扫描只读本地元数据，不执行发现的解释器或激活脚本。Python 包信息来自 `dist-info` 目录，无法据此确认硬件加速是否可用。AppLens 的 PATH 顺序可能与终端或 IDE 不同。只有绝对进程路径可用于匹配，清理虚拟环境前请先停止相关任务。共享文件可能在多个目录中重复计入。包管理器的卸载命令需手动核对和执行。
+
+**项目瘦身（⌘7）**　根据项目清单识别依赖和构建目录。默认扫描常用开发目录，也可选择桌面、文稿等位置。预览中显示路径、识别依据和重建方法。
+
+### 查看进程和服务
+
+**启动项（⌘9）**　读取 `~/Library/LaunchAgents`、`/Library/LaunchAgents` 和 `/Library/LaunchDaemons`，尝试关联所属应用并解释用途。可通过 `launchctl` 切换用户级代理，也可以在卸载应用时选择停用或移除相关用户代理。
+
+**服务与端口**　按进程名和常用端口筛选候选服务，手动检查本机回环 HTTP 接口。检查不跟随重定向，最多展示 30 个模型名称。Ollama 返回已加载模型，OpenAI 兼容接口返回可用模型。按 ⌘R 重新扫描。停止进程会影响它承载的所有服务，执行前需确认。
+
+**运行状态（⌘0）**　查看 CPU、内存、系统负载和交换空间（Swap）的变化。按应用汇总进程，根据相邻采样的 CPU 时间差计算当前使用率。支持退出和强制退出应用。
+
+按名称或 PID 固定进程，可对照同一时刻的进程 CPU、驻留内存和整机内存、Swap。也可从应用详情或训练进程列表固定进程。进程退出后保留最后一次有效采样，直到取消固定或切换进程。
+
+**AI 用量**　在「开发与 AI → AI 用量」点击「读取本机记录」，或按 ⌘R。按今日、近 7 天、本月或全部查看 Token 用量，支持按工具、模型和工作目录分组。开发项目详情可筛选项目路径及其子目录。启用菜单栏监控后，打开菜单可刷新今日总量。
+
+- 日历按钮可选择起止日期，按本机日期统计，含首尾两天。点击柱子查看该时段的工具、模型、目录和会话。图表聚焦后可用左右键切换，Esc 取消固定。额度始终显示当前快照。
+- 模型分析支持排序和展开趋势。成本覆盖率按已计价 Token 计算。CSV 导出当前筛选范围的原始用量记录，含工作目录和文件内编号，不含对话。分享前请检查路径。
+- 热力图内可开启突增提醒。扫描全部已载入来源时，今日达到 100 万 Token 且至少为昨日同期的两倍，每天最多提醒一次。昨日同期为零时跳过。
+- Codex 和 Antigravity 额度趋势按工具在内存保留最近 288 个读数，退出后清空。菜单栏显示最近采样中尚未到期的最低剩余额度。
+
+- 编程工具扫描仅读取本机 `~/.codex/sessions`、`~/.codex/archived_sessions`、`~/.claude/projects` 和 `~/.dsh/sessions` 下的会话日志。日志不完整时统计也可能不完整。页面在前台时每分钟刷新，未修改的文件复用内存结果。
+- Codex 优先使用单次用量，累计值未变化时跳过重复事件，缺少单次数据时取累计增量，将缓存读取从输入中拆出。Claude Code 按消息标识去重。推理 Token 不重复加入输出。日志区显示 Codex 额度的最近快照，不代表账户实时余额。
+- 在「参考成本」按工具和模型设置每百万 Token 的美元单价。有内置价格或填齐四项自定义单价的模型参与计算，未计价模型和对应 Token 单独列出，结果不代表实际账单或订阅费。
+- 统计在本机内存中处理，不保存会话正文。点击「清除内存统计」停止自动刷新，原始日志不受影响。单价单独保存在本机，可按模型清除。
+
+**用量概览**　对比工具与 API 或工作目录，查看缓存读取占比和参考成本。点击工具名可查看明细。账户额度为当前状态，不随时间范围变化。
+
+**模型分析**　按模型标识跨工具汇总，并显示来源。切换到「模型系列」可对比不同系列。「可用模型」单独展示绑定的 API 密钥可访问的模型，与使用记录无关。
+
+**开发工具**　在「AI 用量 → 开发工具」选择 Codex、Claude Code、DeepSeek Harness 或 Antigravity，查看所选时间范围内的会话数、模型、缓存用量和工作目录。单独导入的 API 响应计入用量概览和模型分析。首次使用时点击「读取本机记录」。
+
+Harness 扫描 `~/.dsh/sessions`，也支持应用进程中已设置的绝对路径 `DSH_HOME`。支持 JSONL 和压缩的 `.jsonl.zstd`，后者需要本机安装 `zstd`（例如 `brew install zstd`）。按消息 ID 去重，缓存读写独立计入总用量。不会读取 Harness 账号凭据。
+
+**Antigravity**　在「AI 用量 → 账户管理 → 本机已登录账号」选择「接入本机 Antigravity」。需要已登录的 agy CLI，按 `agy usage --json` 返回的模型组显示剩余额度及重置时间。查询仅在用量概览或本机账号页打开时按同步设置定期执行。桌面版和 CLI 账号可能不同。
+
+本机统计独立于额度查询。只读扫描 `~/.gemini/antigravity/conversations` 和 `~/.gemini/antigravity-cli/conversations` 的 SQLite 元数据，按会话文件名和步骤编号去重。缓存单独统计，思考已包含在输出中。元数据格式可能随版本变化，未识别的模型保留数字编号。历史用量不按登录账号或项目拆分。
+
+**DeepSeek Harness 账号**　在「AI 用量 → 账户管理 → 本机已登录账号」点击「接入本机 DeepSeek」。需要已登录的桌面版（安装在 /Applications）。AppLens 在 Harness 的 profiles 目录下创建一次性独立配置，通过内置 dsh 账号服务查询昵称、充值余额及赠金，查询后移除临时配置。原有配置不变，登录由 Harness 管理。结果仅保留在内存中，概览或账号页面打开时可自动刷新。断开不会退出 Harness。充值余额不代表累计充值金额。
+
+**本机已登录账号**　在「AI 用量 → 账户管理 → 本机已登录账号」点击对应工具的「接入已登录账号」。Codex 通过 App Server 查询当前账号和额度，Claude Code 通过 auth status 查询登录状态与可用的套餐信息。切换账号后刷新即可。AppLens 不复制登录凭据。Gemini 提供官网入口。Grok Build 可通过「接入本机 Grok」读取 CLI 报告的套餐、预付余额、用量百分比和账期结束时间。认证失效时使用「浏览器登录」更新 CLI 账号。用量概览或本机账号页打开时按同步设置刷新。缺少用量百分比时仍展示余额与账期。文件统计与 API 密钥绑定分别位于另外两个页签。
+
+**Codex 订阅额度**　在「AI 用量 → 账户管理 → 本机已登录账号」选择「接入已登录账号」，或通过「浏览器登录」更新本机 Codex CLI 账户。AppLens 使用本机 Codex App Server 查询套餐返回的额度窗口及重置时间。首次成功后，自动同步开启时在此页定期刷新。开启提醒后，窗口剩余不超过 10% 时可收到通知。停止同步不会退出 CLI。
+
+**Grok**　在「AI 用量 → 账户管理 → 本机已登录账号 → Grok Build」登录 [Grok 官网](https://grok.com/dashboard)，打开 Usage 查看个人订阅额度。AppLens 不读取网站登录状态。可另行绑定 xAI API Key 查询模型，或用 Management Key 和 Team ID 同步团队预付余额。Grok Build 0.1、4.3、4.5、4.6 和 4.7 的参考费用按全球端点计算，单次输入含缓存达到 20 万 Token 时采用长上下文价。
+
+**Gemini**　在账户管理绑定 API Key 可同步模型。项目限额请登录 [AI Studio](https://aistudio.google.com/rate-limit) 查看。导入原生 JSON 或 JSONL 响应需要 responseId、modelVersion、createTime 和 usageMetadata。按请求去重，区分缓存，思考用量计入输出。
+
+**充值流水**　在已绑定的账户下选择「汇总充值 CSV」。请使用 1 MiB 以内的 UTF-8 文件，首行为 `订单号,币种,金额,状态`，例如 `A001,CNY,50.00,成功`。仅汇总状态为「成功」的充值，按订单号去重，CNY 和 USD 分开统计。结果仅在当前窗口显示，不扣除退款。
+
+**账户管理**　在「开发与 AI → AI 用量 → 账户管理 → API 密钥」选择 DeepSeek、Grok、OpenAI、Anthropic 或 Gemini。通过默认浏览器登录官网查看账单与账户用量。订阅页与 API 控制台分开显示。网页登录不会授权 AppLens 访问账户。
+
+点击「验证并绑定」后，AppLens 把验证通过的密钥存入本机钥匙串，账户备注、用途和团队 ID 保存在本机偏好设置中。可为同一厂商绑定多个账户。选择「仅查询一次」不会存储密钥。解绑会删除本机密钥，不撤销官网密钥。
+
+| 厂商 | 普通 API Key | 单独的账单授权 |
+|---|---|---|
+| Gemini | 可用模型 | 在 Google AI Studio 查看项目限额和费用 |
+| DeepSeek | 可用模型、充值余额及赠送余额 | 无需额外授权 |
+| Grok | 可用模型 | Management Key 和 Team ID 查询团队预付余额 |
+| OpenAI | 可用模型 | Admin Key 查询组织本月费用 |
+| Anthropic | 可用模型 | 有权限的 Admin 或 Analytics Key 查询组织本月费用 |
+
+自动同步默认开启，启动应用时刷新，运行期间每 15 分钟检查更新，支持 5、15、30 和 60 分钟间隔。进入 AI 用量时会检查过期数据。可关闭自动同步、手动刷新或开启余额不足通知。组织费用按 UTC 月份计算。网络失败时保留本次运行中上一次成功结果，授权失效时暂停该账户的自动重试。账户查询只向对应厂商发送 HTTPS 请求，不跟随重定向，不上传本机日志。其他个人订阅额度请在官网查看。
+
+**DeepSeek 与 Grok**　在「AI 用量 → 模型分析」按「模型系列」查看已有工具日志中的记录，或点击「导入 API」选择本机 JSON 对象、数组或 JSONL 文件（每个文件最多 64 MiB）。每条记录需包含 `id`、`model`、Unix 秒时间戳 `created` 或 `created_at` 和完整的 `usage`。仅导入文件时不会读取编程工具日志。请求 ID 只在同一厂商的导入文件间去重，请避免与工具日志重复。文件选择只在本次运行中保留。
+
+内置参考价按 2026-12-12 的 [DeepSeek 定价](https://api-docs.deepseek.com/quick_start/pricing)、[Grok](https://docs.x.ai/developers/pricing) 和 [Grok 4.20](https://docs.x.ai/developers/models/grok-4.20) 标准文本费率估算。DeepSeek Flash 和 V4 Pro 显示低峰至高峰区间。历史费率、代理加价及额外工具费不包含在内。自定义单价优先，未匹配版本仍计入用量。
+
+**训练监控**　运行状态中的一种模式，用于查看计算进程、GPU 利用率、Swap 增长和温度状态。已固定进程时优先跟踪该进程。
+
+**菜单栏监控**　在设置（⌘,）中开启，随时查看系统盘可用空间、内存和 CPU 状态，以及活跃应用。
+
+### 管理项目、模型和数据
+
+**开发项目**　在项目透视和 AI 资产之间切换，与开发环境共享自选目录。选择项目可查看分类占用、匹配的 Python 环境和根据环境进程路径关联的监听服务。点击「查看项目资产」可筛选该项目的文件。嵌套项目单独列出。
+
+资产视图根据名称和元数据标记识别可能的权重、数据集、训练快照、微调产物和日志。识别出的资产目录整体统计。该视图只读，跳过的路径不计入统计，共享存储可能重复计入。按 ⌘R 刷新。
+
+**模型管理（⌘8）**　盘点 Hugging Face Hub 模型与数据集、Ollama 和 LM Studio 模型。可通过「模型目录」选择其他磁盘卷或自定义缓存。Hugging Face 和 Ollama 也会读取应用进程可见的缓存环境变量。Ollama 的共享数据块只计一次，详情中可查看移除单个标签预计释放的空间。
+
+**本机推理评估**　选择权重文件和上下文长度，与当前内存余量对比。支持单文件 GGUF、Ollama 的 GGUF 模型层和带标准分片索引的 Safetensors。按文件逻辑大小、满上下文 FP16 KV 缓存和额外 10%–25% 的运行开销估算，开销区间下限和上限分别至少为 0.5 和 1.5 GiB。缺少结构信息时可手动模拟缓存。评估仅针对单路文本推理的内存容量，不验证兼容性、速度或训练能力。
+
+**下载前评估**　在「模型管理」中输入总参数量（十亿）和位宽，或直接填写权重文件大小（十进制 GB）。即使模型库为空，也可比较 2K–128K 上下文的内存需求（GiB）。默认 KV 缓存用量是可调整的示例值。
+
+**Ollama 本机测速**　选择模型并手动启动单次测试。AppLens 通过本机 11434 端口核对标签和清单摘要，再提交固定提示词。上下文为 2048 tokens，最多生成 128 tokens。结果包括服务端耗时和吞吐量。测试可能将模型加载进内存，缓存、并发任务和运行设置都会影响结果。
+
+## 系统要求
+
+- macOS 14（Sonoma）或更新版本
+- 从源码构建需安装 Xcode 命令行工具（`xcode-select --install`）
+
+## 构建与运行
 
 ```bash
-./build.sh              # native architecture
-./build.sh --universal  # arm64 + x86_64 Universal Binary
+./build.sh              # 当前机器架构
+./build.sh --universal  # arm64 和 x86_64 通用版本
 open AppLens.app
 ```
 
-Install system-wide:
+运行 `./install-local.sh` 构建并安装，或用 `./install-local.sh --built` 安装现有构建。脚本会校验副本，将旧版备份到 `.build/backups`，并在没有运行实例时打开安装版。替换磁盘上的文件不会更新正在运行的进程，建议在监控任务结束后先退出旧版本。
 
-```bash
-cp -R AppLens.app /Applications/
-```
+在其他 Mac 上测试时，建议使用经过 Developer ID 签名和公证的磁盘映像。
 
-The bundle is ad-hoc signed, so the first launch after copying may need **right-click → Open**.
+## 权限
 
-## Permissions
+`~/Library/Containers` 受 macOS 隐私机制（TCC）保护。缺少「完全磁盘访问权限」时，部分容器大小可能无法读取。AppLens 会提示并提供系统设置入口，支持重新检查权限。
 
-`~/Library/Containers` is protected by TCC. Without **Full Disk Access**, container sizes cannot be read; the app detects this and shows a banner with shortcuts to System Settings and live re-checking.
+移动应用时，macOS 可能要求授予「应用管理」或「自动化」权限。AppLens 的清理操作会将文件移到废纸篓。
 
-macOS may also ask for **App Management** / automation permissions when moving apps to the Trash — AppLens always uses the Trash, never `rm`.
+## 签名与发布
 
-## Keyboard shortcuts
+本地签名时，将 `APPLENS_SIGN_IDENTITY` 设为钥匙串中的 Developer ID Application 身份。如需公证 DMG，先为 `notarytool` 创建钥匙串配置，将 `APPLENS_NOTARY_PROFILE` 设为配置名称，再运行 `./make-dmg.sh --universal`。
 
-| Key | Action |
+使用 GitHub Actions 时，设置仓库变量 `APPLENS_NOTARIZE=true` 和 `APPLENS_SIGN_IDENTITY`，并添加以下仓库密钥。
+
+| 密钥 | 内容 |
 |---|---|
-| `⌘1`–`⌘7` | My Mac / Space overview / Volume map / App list / Leftovers / Launch items / Live monitor |
-| `⌘R` | Rescan apps, caches, and launch items |
-| `⌘F` | Search current view |
-| `⌘B` | Toggle sidebar |
-| `⌘⌫` | Move selection to Trash |
-| `Esc` | Step back in Treemap / close inspector / clear selection |
-| `⌘,` | Settings |
+| `APPLENS_CERTIFICATE` | 导出为 P12 并经 Base64 编码的 Developer ID Application 证书和私钥 |
+| `APPLENS_CERTIFICATE_PASSWORD` | P12 导出密码 |
+| `APPLENS_APPLE_ID` | 用于公证的 Apple ID |
+| `APPLENS_APPLE_PASSWORD` | 该 Apple ID 的 App 专用密码 |
+| `APPLENS_TEAM_ID` | Apple 开发者团队 ID |
 
-## Layout
+可在分支上手动运行工作流，从 Actions 下载预览包，验证签名安装包后再创建发布标签。
 
-```
+## 首次使用验收
+
+在有真实项目和模型的 Mac 上，请首次使用者在一分钟内从「本机透视」找到芯片和内存，指出在哪里查看运行中的 Python 或 MLX 任务，并找到本地模型库。记录第一次犹豫的位置。再从「空间概览」找到一个大项目，说明移动它的影响。使用临时测试文件检查清理结果和原路还原。修改测试文件后重新扫描，确认覆盖范围列出自选模型目录和无法读取的路径。
+
+## 快捷键
+
+| 按键 | 操作 |
+|---|---|
+| `⌘1`–`⌘5` | 本机透视、空间概览、应用体积图、软件管理、卸载残留 |
+| `⌘6`–`⌘9` | 大文件、项目瘦身、模型管理、启动项 |
+| `⌘0` | 运行状态 |
+| `⌘R` | 根据当前页面刷新视图或重新扫描清单 |
+| `⌘F` | 搜索当前视图 |
+| `⌘B` | 切换侧边栏 |
+| `⌘⌫` | 将所选项目移到废纸篓 |
+| `Esc` | 返回体积图上一级、关闭详情或清除选择 |
+| `⌘,` | 打开设置 |
+
+## 目录结构
+
+```text
 Sources/
-  Main.swift               app entry, window, settings scene, optional MenuBarExtra
-  Model.swift              inventory scanning, Mach-O arch & Homebrew detection, leftovers, dev caches
-  Storage.swift            icon cache, DiskSpace, cleanup history, ignore lists, Trash helpers
-  SystemMonitor.swift      live process/CPU/memory/swap sampling & graceful app termination
-  Views.swift              navigation shell, global search, dialogs, toast, cleanup history sheet
-  DashboardView.swift      space overview dashboard & developer cache section
-  TreemapView.swift        paginated squarified treemap with focus dimming
-  AppListView.swift        two-line sortable app list & batch actions
-  OrphansView.swift        uninstalled leftover scanner & category filters
-  LaunchItemsView.swift    launch agents/daemons list & status filters
-  LiveMonitorView.swift    live monitor & native SwiftUI sparklines
-  InspectorView.swift      app detail, batch summary, and overview rail
-  ContextInspectors.swift  context-aware inspector panels for orphans, launch items, and live monitor
-  Layout.swift             squarified treemap algorithm
-  Theme.swift              semantic Apple-native colors, SurfaceCard, SegmentedStorageBar, button styles
-  Settings.swift           preferences window (thresholds, menu bar toggle, whitelist management)
+  Main.swift               应用入口、窗口、设置场景和可选菜单栏监控
+  Model.swift              清单扫描、Mach-O 架构与 Homebrew 识别、残留和开发缓存
+  Storage.swift            图标缓存、磁盘空间、清理历史、忽略列表和废纸篓操作
+  SystemMonitor.swift      进程、CPU、内存和 Swap 采样，应用退出操作
+  Navigation.swift         侧栏分组、二级导航与快捷键
+  Views.swift              窗口、搜索、对话框、提示和清理历史
+  DashboardView.swift      空间概览和开发缓存
+  TreemapView.swift        分页体积图与聚焦显示
+  AppListView.swift        应用列表和批量操作
+  OrphansView.swift        卸载残留扫描和分类筛选
+  LaunchItemsView.swift    启动代理、守护进程及状态筛选
+  LiveMonitorView.swift    运行状态和 SwiftUI 趋势图
+  InspectorView.swift      应用详情、批量摘要和概览侧栏
+  ContextInspectors.swift  残留、启动项和运行状态等页面的详情面板
+  Layout.swift             体积图布局算法
+  Theme.swift              语义颜色、卡片、分段存储条和按钮样式
+  Settings.swift           阈值、菜单栏和忽略列表设置
 Assets/
-  AppLens.icns             app icon
+  AppLens.icns             应用图标
 ```
 
-## Notes & limits
+## 说明与限制
 
-- "Last used" comes from Spotlight metadata (`kMDItemLastUsedDate`); a few apps have no record.
-- App sizes are allocated size; APFS clones and hard links can make totals slightly overlap.
-- Leftover matching is name/bundle-ID based — false positives are possible, which is why nothing is pre-selected and everything goes to the Trash.
-- System apps (`/System/Applications`) are neither scanned nor removable.
+- 最近使用时间来自 Spotlight 元数据（`kMDItemLastUsedDate`），部分应用没有记录。
+- 应用大小按磁盘分配空间计算，APFS 克隆和硬链接可能造成部分重复统计。
+- 残留识别依据名称和应用标识符，可能误判。默认不勾选，清理前请核对。
+- 不扫描或移除 `/System/Applications` 下的系统应用。
 
-## License
+## 许可证
 
 MIT
