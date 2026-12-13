@@ -63,7 +63,7 @@ extension ContentView {
 
     private var orphanHeader: some View {
         HStack(spacing: 9) {
-            Text("残留清理").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("卸载残留").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
             Text("\(filteredOrphans.count) 项 · 共 \(humanSize(filteredOrphans.reduce(0) { $0 + $1.size }))")
                 .font(.system(size: 11)).foregroundStyle(T.text3)
             Spacer(minLength: 6)
@@ -173,7 +173,7 @@ extension ContentView {
             Spacer()
             Button("取消勾选") { for i in inv.orphans.indices { inv.orphans[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { ui.confirmOrphans = true }
+            Button("移到废纸篓") { previewOrphanCleanup(inv.orphans.filter(\.checked)) }
                 .buttonStyle(GhostButtonStyle(destructive: true))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

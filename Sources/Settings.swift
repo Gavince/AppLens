@@ -15,6 +15,13 @@ private final class IgnoreCounts: ObservableObject {
 }
 
 struct SettingsView: View {
+    @AppStorage("appAppearanceMode") private var appearanceMode = AppAppearanceMode.system.rawValue
+    @AppStorage("appAccentTheme") private var accentTheme = AppAccentTheme.system.rawValue
+    @AppStorage("appFontScale") private var fontScale = AppFontScale.standard.rawValue
+    @AppStorage("appFontDesign") private var fontDesign = AppFontDesignChoice.standard.rawValue
+    @AppStorage("tokenNotation") private var tokenNotation = TokenNotation.compact
+    @AppStorage("usageSpike") private var usageSpike = false
+
     @AppStorage("treemapLimit") private var limit = 14
     @AppStorage("monitorInterval") private var interval = 2.5
     @AppStorage("suggestionStaleDays") private var staleDays = 90
@@ -25,23 +32,133 @@ struct SettingsView: View {
     @StateObject private var counts = IgnoreCounts()
 
     var body: some View {
+        TabView {
+            generalTab
+                .tabItem { Label("通用与外观", systemImage: "paintbrush") }
+            scanTab
+                .tabItem { Label("扫描与清理", systemImage: "internaldrive") }
+        }
+        .frame(width: 500, height: 500)
+        .appAppearance()
+        .onAppear {
+            counts.refresh()
+        }
+    }
+
+    private var generalTab: some View {
+        Form {
+            Section("界面外观") {
+                Picker("外观模式", selection: $appearanceMode) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("主题强调色")
+                        Spacer()
+                        Text((AppAccentTheme(rawValue: accentTheme) ?? .system).title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        ForEach(AppAccentTheme.allCases) { theme in
+                            let selected = accentTheme == theme.rawValue
+                            Button {
+                                accentTheme = theme.rawValue
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(theme == .system
+                                              ? AnyShapeStyle(AngularGradient(colors: [.blue, .purple, .pink, .orange, .green, .teal, .blue], center: .center))
+                                              : AnyShapeStyle(theme.swatch))
+                                        .frame(width: 20, height: 20)
+                                    if selected {
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.65), lineWidth: 2)
+                                            .frame(width: 26, height: 26)
+                                    }
+                                }
+                                .frame(width: 28, height: 28)
+                                .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(theme.title)
+                        }
+                    }
+                }
+            }
+
+            Section("字体与排版") {
+                Picker("字号缩放", selection: $fontScale) {
+                    ForEach(AppFontScale.allCases) { scale in
+                        Text(scale.title).tag(scale.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("字体风格", selection: $fontDesign) {
+                    ForEach(AppFontDesignChoice.allCases) { design in
+                        Text(design.title).tag(design.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("排版预览 · MacLens 本机透视")
+                            .font(.headline)
+                        Text("128.4 GB 可用 · 42.65M tokens · 缓存命中 93.6%")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    Button("恢复默认") {
+                        appearanceMode = AppAppearanceMode.system.rawValue
+                        accentTheme = AppAccentTheme.system.rawValue
+                        fontScale = AppFontScale.standard.rawValue
+                        fontDesign = AppFontDesignChoice.standard.rawValue
+                    }
+                    .controlSize(.small)
+                    .disabled(appearanceMode == AppAppearanceMode.system.rawValue
+                              && accentTheme == AppAccentTheme.system.rawValue
+                              && fontScale == AppFontScale.standard.rawValue
+                              && fontDesign == AppFontDesignChoice.standard.rawValue)
+                }
+            }
+
+            Section("通用与通知") {
+                Toggle("在顶部菜单栏显示轻量状态图标", isOn: $showMenuBarExtra)
+                Picker("Token 数字显示", selection: $tokenNotation) {
+                    ForEach(TokenNotation.allCases, id: \.self) { n in
+                        Text(n.rawValue).tag(n)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Toggle("单日 Token 用量突增提醒（达昨日同期 2 倍且 ≥ 1M）", isOn: $usageSpike)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var scanTab: some View {
         Form {
             Section("体积图") {
                 Stepper(value: $limit, in: 6...24) {
                     Text("只单独显示占用最大的 \(limit) 个，其余聚合为「其他」")
-                        .font(.system(size: 12))
                 }
             }
 
-            Section("运行状态与菜单栏") {
+            Section("运行状态") {
                 Picker("刷新间隔", selection: $interval) {
                     Text("1 秒").tag(1.0)
                     Text("2.5 秒").tag(2.5)
                     Text("5 秒").tag(5.0)
                 }
                 .pickerStyle(.segmented)
-                Toggle("在顶部菜单栏显示轻量状态图标", isOn: $showMenuBarExtra)
-                    .font(.system(size: 12))
             }
 
             Section("建议清理阈值") {
@@ -71,7 +188,6 @@ struct SettingsView: View {
             Section("忽略白名单") {
                 HStack {
                     Text("已忽略的残留目录：\(counts.orphans) 项")
-                        .font(.system(size: 12))
                     Spacer()
                     Button("清空") {
                         IgnoreStore.clearIgnoredOrphans()
@@ -82,7 +198,6 @@ struct SettingsView: View {
                 }
                 HStack {
                     Text("已忽略的清理建议：\(counts.suggestions) 项")
-                        .font(.system(size: 12))
                     Spacer()
                     Button("清空") {
                         IgnoreStore.clearIgnoredSuggestions()
@@ -94,9 +209,5 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 450, height: 460)
-        .onAppear {
-            counts.refresh()
-        }
     }
 }

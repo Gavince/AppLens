@@ -3,8 +3,9 @@ import AppKit
 
 enum PortFilter: String, CaseIterable, Identifiable {
     case all = "全部"
+    case ai = "AI 服务"
     case local = "仅本机 (localhost)"
-    case exposed = "对外监听 (*)"
+    case exposed = "非回环监听"
     case known = "常见开发 / AI 服务"
     var id: String { rawValue }
 }
@@ -14,6 +15,7 @@ extension ContentView {
         var list = inv.ports
         switch ui.portFilter {
         case .all:     break
+        case .ai: list = list.filter { $0.service != nil }
         case .local:   list = list.filter { $0.isLocalOnly }
         case .exposed: list = list.filter { !$0.isLocalOnly }
         case .known:   list = list.filter { $0.serviceHint != nil }
@@ -30,7 +32,7 @@ extension ContentView {
 
     var selectedPortItem: PortItem? {
         guard let id = ui.selectedPortID else { return nil }
-        return inv.ports.first { $0.id == id }
+        return filteredPorts.first { $0.id == id }
     }
 
     var portsArea: some View {
@@ -46,7 +48,7 @@ extension ContentView {
                 ContentUnavailableView(
                     inv.scanningPorts ? "正在扫描本地监听端口…" : (inv.ports.isEmpty ? "当前没有监听中的 TCP 端口" : "没有匹配的端口"),
                     systemImage: "network",
-                    description: Text(inv.ports.isEmpty ? "启动本地开发服务器、数据库或 Ollama 后将自动显示" : "试试搜索端口号或切换筛选条件"))
+                    description: Text(inv.ports.isEmpty ? "启动本地开发服务器、数据库或 Ollama 后按 ⌘R 刷新" : "试试搜索端口号或切换筛选条件"))
             } else {
                 List(filteredPorts) { item in
                     portRow(item)
@@ -62,8 +64,8 @@ extension ContentView {
 
     private var portsTopBar: some View {
         HStack(spacing: 9) {
-            Text("本地端口占用").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
-            Text("实时透视 TCP LISTEN 端口，一键打开或释放端口占用")
+            Text("服务与端口").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("选择服务查看进程、地址和接口响应")
                 .font(.system(size: 11)).foregroundStyle(T.text3)
             Spacer()
             if inv.scanningPorts { ProgressView().controlSize(.mini) }
@@ -80,14 +82,14 @@ extension ContentView {
     private var portsSummaryCards: some View {
         let localCount = inv.ports.filter { $0.isLocalOnly }.count
         let exposedCount = inv.ports.filter { !$0.isLocalOnly }.count
-        let knownCount = inv.ports.filter { $0.serviceHint != nil }.count
+        let knownCount = inv.ports.filter { $0.service != nil }.count
         return HStack(spacing: 10) {
             portMetric(icon: "network", tint: T.blue, title: "监听中端口",
-                       value: "\(inv.ports.count) 个", subtitle: "当前活跃的 TCP 监听服务")
+                       value: "\(inv.ports.count) 个", subtitle: "含 \(knownCount) 个 AI 服务候选")
             portMetric(icon: "lock.shield.fill", tint: T.green, title: "仅本机监听",
                        value: "\(localCount) 个", subtitle: "绑定 127.0.0.1 / ::1，局域网不可见")
-            portMetric(icon: "globe", tint: exposedCount > 0 ? T.amber : T.text3, title: "对外监听 (*)",
-                       value: "\(exposedCount) 个", subtitle: "其中 \(knownCount) 个为常见开发/AI 服务")
+            portMetric(icon: "globe", tint: exposedCount > 0 ? T.amber : T.text3, title: "非回环监听",
+                       value: "\(exposedCount) 个", subtitle: "可能接受非本机连接")
         }
         .padding(12)
     }
@@ -135,10 +137,10 @@ extension ContentView {
         let isHover = ui.hovered == item.id
 
         return HStack(spacing: 11) {
-            Text(":\(item.port)")
+            Text(":\(String(item.port))")
                 .font(.system(size: 13, weight: .bold, design: .monospaced))
                 .foregroundStyle(item.serviceHint != nil ? T.blue : T.text1)
-                .frame(width: 66, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -153,7 +155,7 @@ extension ContentView {
                             .background(T.purple.opacity(0.12), in: Capsule())
                     }
                 }
-                Text("PID #\(item.pid) · 用户 \(item.user) · \(item.bindAddress)")
+                Text("PID #\(String(item.pid)) · 用户 \(item.user) · \(item.bindAddress)")
                     .font(.system(size: 10)).foregroundStyle(T.text3)
             }
 
@@ -163,7 +165,7 @@ extension ContentView {
                 HStack(spacing: 5) {
                     if item.isWebLike {
                         Button("浏览器打开") {
-                            if let u = URL(string: "http://localhost:\(item.port)") {
+                            if let u = URL(string: item.endpoint) {
                                 NSWorkspace.shared.open(u)
                             }
                         }
@@ -174,9 +176,7 @@ extension ContentView {
                         .buttonStyle(.plain)
                     }
                     Button("停止") {
-                        let ok = SystemMonitor.sendTerminate(pid: item.pid, force: false)
-                        showToast(ok ? "已向 #\(item.pid) (\(item.processName)) 发送停止信号" : "停止失败（可能需要管理员权限）", isWarning: !ok)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { inv.scanPorts() }
+                        confirmServiceStop(item, signal: SIGTERM)
                     }
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(T.red)
@@ -201,26 +201,22 @@ extension ContentView {
         }
         .onTapGesture { ui.selectedPortID = item.id }
         .contextMenu {
-            Button("复制 http://localhost:\(item.port)") {
+            Button("复制 \(item.endpoint)") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("http://localhost:\(item.port)", forType: .string)
-                showToast("已复制 http://localhost:\(item.port)")
+                NSPasteboard.general.setString("\(item.endpoint)", forType: .string)
+                showToast("已复制 \(item.endpoint)")
             }
             if item.isWebLike {
                 Button("在浏览器中打开") {
-                    if let u = URL(string: "http://localhost:\(item.port)") { NSWorkspace.shared.open(u) }
+                    if let u = URL(string: item.endpoint) { NSWorkspace.shared.open(u) }
                 }
             }
             Divider()
             Button("发送 SIGINT (Ctrl+C)") {
-                let ok = SystemMonitor.sendInterrupt(pid: item.pid)
-                showToast(ok ? "已向 #\(item.pid) 发送 SIGINT" : "发送失败", isWarning: !ok)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { inv.scanPorts() }
+                confirmServiceStop(item, signal: SIGINT)
             }
             Button("强制结束 (SIGKILL)") {
-                let ok = SystemMonitor.sendTerminate(pid: item.pid, force: true)
-                showToast(ok ? "已强制结束 #\(item.pid)" : "结束失败（可能需要管理员权限）", isWarning: !ok)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { inv.scanPorts() }
+                confirmServiceStop(item, signal: SIGKILL)
             }
         }
     }

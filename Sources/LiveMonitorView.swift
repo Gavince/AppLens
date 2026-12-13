@@ -88,6 +88,8 @@ extension ContentView {
         return VStack(spacing: 0) {
             liveTopBar
             Divider().overlay(T.border1)
+            watchedProcessArea
+            Divider().overlay(T.border1)
             if ui.trainingMode {
                 trainingMetricsRow
                 Divider().overlay(T.border1)
@@ -290,13 +292,11 @@ extension ContentView {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(stageColor.opacity(0.14), in: Capsule())
                 if monitor.session.startedAt != nil {
-                    Text("\(monitor.session.processName) · 已运行 \(monitor.session.durationText)")
+                    Text("\(monitor.session.processName) · 已监控 \(monitor.session.durationText)")
                         .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(T.text1)
                 } else {
-                    Text("命令行训练 / 算力进程")
+                    Text(monitor.watchedProcess == nil ? "命令行训练 / 算力进程" : "训练模式跟踪固定进程")
                         .font(.system(size: 11, weight: .semibold)).foregroundStyle(T.text1)
-                    Text("Python · MLX · PyTorch · Ollama · llama.cpp")
-                        .font(.system(size: 10)).foregroundStyle(T.text3)
                 }
                 Spacer()
                 Text("\(monitor.computeProcesses.count) 个活跃")
@@ -304,7 +304,7 @@ extension ContentView {
             }
 
             if monitor.computeProcesses.isEmpty {
-                Text("暂未检测到运行中的 Python / MLX / Ollama 等命令行算力进程；启动训练脚本后将自动进入预热诊断并计时。")
+                Text("暂未发现活跃的命令行算力进程，可通过「选择进程」手动固定。")
                     .font(.system(size: 10.5)).foregroundStyle(T.text3)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -321,8 +321,9 @@ extension ContentView {
                                 Text(humanSize(p.rss))
                                     .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
                                     .foregroundStyle(T.text2)
+                                processPinButton(p)
                                 Button {
-                                    let ok = SystemMonitor.sendInterrupt(pid: p.pid)
+                                    let ok = p.currentIdentity() != nil && SystemMonitor.sendInterrupt(pid: p.pid)
                                     showToast(ok ? "已向 #\(p.pid) (\(p.name)) 发送 SIGINT (Ctrl+C)" : "发送中断信号失败",
                                               isWarning: !ok)
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
@@ -520,7 +521,7 @@ extension ContentView {
             if inv.apps.contains(where: { $0.id == g.path }) {
                 Button("查看磁盘占用") {
                     ui.selection = g.path
-                    ui.viewMode = .list
+                    showInstalledApps()
                 }
             }
             Button("在访达中显示") {

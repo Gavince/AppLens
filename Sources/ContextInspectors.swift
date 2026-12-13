@@ -6,7 +6,7 @@ extension ContentView {
 
     var orphansGuideRail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("残留清理说明")
+            sectionTitle("卸载残留说明")
             SurfaceCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("点击左侧任意目录查看内容与安全建议")
@@ -104,15 +104,7 @@ extension ContentView {
             }
 
             Button {
-                let res = Trash.moveToTrash([item.url])
-                if res.ok > 0 {
-                    inv.recordCleanup(title: "清理残留「\(item.name)」", itemCount: 1, bytes: item.size)
-                }
-                showToast(res.failed == 0 ? "已移到废纸篓：\(item.name)（\(humanSize(item.size))）" : "移入废纸篓失败",
-                          showTrashButton: res.ok > 0,
-                          isWarning: res.failed > 0)
-                ui.selectedOrphanID = nil
-                inv.scanOrphans()
+                previewOrphanCleanup([item])
             } label: {
                 Label("将此目录移到废纸篓", systemImage: "trash")
                     .frame(maxWidth: .infinity)
@@ -305,7 +297,7 @@ extension ContentView {
                 if let app = linked {
                     Button("查看关联 App") {
                         ui.selection = app.id
-                        ui.viewMode = .list
+                        showInstalledApps()
                     }
                     .buttonStyle(GhostButtonStyle())
                 }
@@ -534,18 +526,18 @@ extension ContentView {
 
                 switch monitor.trainingStage {
                 case .ready:
-                    Text("完成下方体检并开启防休眠后，直接运行你的 Python / MLX / PyTorch 脚本；系统会自动进入「预热诊断」并全程记录峰值指标。")
+                    Text("可固定一个训练进程，也可直接启动脚本，让 MacLens 从活跃的算力进程中选择观察对象。")
                         .font(.system(size: 11)).foregroundStyle(T.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 case .warmup:
                     let gpuLow = monitor.gpu.available && monitor.gpu.deviceUtilization < 25
                     Text(gpuLow
-                         ? "预热期检测到 GPU 利用率偏低（\(monitor.gpu.deviceUtilization)%）：若持续超过 1 分钟，请检查 DataLoader 瓶颈或 PyTorch MPS 是否回退 CPU。"
-                         : "正在观察冷启动阶段（\(s.durationText)）：重点盯紧 Swap 是否增长以及 GPU 能否稳定拉满。")
+                         ? "开始监控后，整机 GPU 利用率目前为 \(monitor.gpu.deviceUtilization)%。可以结合训练日志查看任务进度。"
+                         : "已监控 \(s.durationText)，正在记录整机内存、GPU 和 Swap 的变化。")
                         .font(.system(size: 11)).foregroundStyle(T.text1)
                         .fixedSize(horizontal: false, vertical: true)
                 case .running:
-                    Text("已稳定训练 \(s.durationText)，峰值内存 \(Int(s.peakMemRatio * 100))%、平均 GPU \(s.avgGPU)%、Swap 增量 \(humanSize(s.peakSwapDeltaBytes))，当前状态健康。")
+                    Text("已监控 \(s.durationText)。整机内存峰值 \(Int(s.peakMemRatio * 100))%，Swap 峰值增量 \(humanSize(s.peakSwapDeltaBytes))。")
                         .font(.system(size: 11)).foregroundStyle(T.text1)
                         .fixedSize(horizontal: false, vertical: true)
                 case .warning(let reason):
@@ -557,9 +549,9 @@ extension ContentView {
                         Text("本次训练体检简报（\(s.processName)）")
                             .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(T.text1)
                         HStack(spacing: 12) {
-                            Text("耗时 \(s.durationText)")
-                            Text("峰值内存 \(Int(s.peakMemRatio * 100))%")
-                            if s.gpuSamples > 0 { Text("均 GPU \(s.avgGPU)%") }
+                            Text("监控时长 \(s.durationText)")
+                            Text("整机内存峰值 \(Int(s.peakMemRatio * 100))%")
+                            if s.gpuSamples > 0 { Text("整机 GPU 均值 \(s.avgGPU)%") }
                         }
                         .font(.system(size: 10.5, weight: .medium)).foregroundStyle(T.text2)
                         let tip = s.peakSwapDeltaBytes > 512 * 1024 * 1024
@@ -652,6 +644,7 @@ extension ContentView {
                                     .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
                                     .foregroundStyle(T.text2)
                                     .frame(width: 54, alignment: .trailing)
+                                processPinButton(child)
                             }
                         }
                         if g.children.count > 8 {
@@ -670,7 +663,7 @@ extension ContentView {
                 if inv.apps.contains(where: { $0.id == g.path }) {
                     Button("查看磁盘占用") {
                         ui.selection = g.path
-                        ui.viewMode = .list
+                        showInstalledApps()
                     }
                     .buttonStyle(GhostButtonStyle())
                 }
@@ -774,14 +767,7 @@ extension ContentView {
             .buttonStyle(GhostButtonStyle())
 
             Button {
-                let res = Trash.moveToTrash([item.url])
-                if res.ok > 0 {
-                    inv.recordCleanup(title: "清理大文件「\(item.name)」", itemCount: 1, bytes: item.size)
-                }
-                showToast(res.failed == 0 ? "已移到废纸篓：\(item.name)（\(humanSize(item.size))）" : "移入废纸篓失败",
-                          showTrashButton: res.ok > 0, isWarning: res.failed > 0)
-                ui.selectedLargeFileID = nil
-                inv.scanLargeFiles()
+                previewLargeFilesCleanup([item])
             } label: {
                 Label("将此文件移到废纸篓", systemImage: "trash")
                     .frame(maxWidth: .infinity)
@@ -794,12 +780,12 @@ extension ContentView {
 
     var portsGuideRail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("端口占用说明")
+            sectionTitle("服务与端口")
             SurfaceCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("解决端口冲突 (Address already in use)")
+                    Text("确认本地服务是否响应")
                         .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
-                    Text("实时列出本机所有监听中的 TCP 端口，支持按端口号搜索、一键浏览器打开 `localhost`，或直接优雅停止占用该端口的进程。")
+                    Text("筛选 AI 服务并选中一项，手动检查本机接口。端口号只是线索。Ollama 可查看已加载模型，兼容接口提供可用模型列表。")
                         .font(.system(size: 11.5)).foregroundStyle(T.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -808,7 +794,7 @@ extension ContentView {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("绑定地址区别")
                         .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(T.text2)
-                    Text("• 仅本机（127.0.0.1 / ::1）：只能本机访问，较安全。\n• 对外监听（* / 0.0.0.0）：同一局域网设备也能访问该端口。")
+                    Text("• 仅本机（127.0.0.1 / ::1）：只能本机访问，较安全。\n• 对外监听（* / 0.0.0.0）：其他设备可能可以访问，取决于网络和防火墙。")
                         .font(.system(size: 11)).foregroundStyle(T.text3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -817,10 +803,10 @@ extension ContentView {
     }
 
     func portDetail(_ item: PortItem) -> some View {
-        let localURL = "http://localhost:\(item.port)"
+        let localURL = item.endpoint
         return VStack(alignment: .leading, spacing: 15) {
             HStack(alignment: .top, spacing: 10) {
-                Text(":\(item.port)")
+                Text(":\(String(item.port))")
                     .font(.system(size: 16, weight: .bold, design: .monospaced))
                     .foregroundStyle(T.blue)
                     .padding(.horizontal, 10).padding(.vertical, 8)
@@ -838,12 +824,14 @@ extension ContentView {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                metaRow("端口号", "\(item.port)")
-                metaRow("进程 PID", "#\(item.pid)")
+                if let bytes = item.rss { metaRow("进程驻留内存", humanSize(bytes)) }
+                metaRow("端口号", String(item.port))
+                metaRow("进程 PID", "#\(String(item.pid))")
                 metaRow("运行用户", item.user)
-                metaRow("监听地址", "\(item.bindAddress)（\(item.isLocalOnly ? "仅本机" : "对外开放")）")
+                metaRow("监听地址", "\(item.bindAddress)（\(item.isLocalOnly ? "仅本机" : "非回环监听")）")
             }
 
+            if item.service != nil { ServiceCheck(item: item).id(item.id + String(item.birth ?? 0)) }
             HStack(spacing: 8) {
                 if item.isWebLike {
                     Button("浏览器打开") {
@@ -863,9 +851,7 @@ extension ContentView {
 
             VStack(spacing: 8) {
                 Button {
-                    let ok = SystemMonitor.sendInterrupt(pid: item.pid)
-                    showToast(ok ? "已发送 SIGINT (Ctrl+C) 到 #\(item.pid)" : "发送失败（可能需要管理员权限）", isWarning: !ok)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { inv.scanPorts() }
+                    confirmServiceStop(item, signal: SIGINT)
                 } label: {
                     Label("优雅停止 (SIGINT / Ctrl+C)", systemImage: "stop.circle")
                         .frame(maxWidth: .infinity)
@@ -873,15 +859,245 @@ extension ContentView {
                 .buttonStyle(GhostButtonStyle())
 
                 Button {
-                    let ok = SystemMonitor.sendTerminate(pid: item.pid, force: true)
-                    showToast(ok ? "已强制结束 #\(item.pid)，端口 :\(item.port) 已释放" : "结束失败（可能需要管理员权限）", isWarning: !ok)
-                    ui.selectedPortID = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { inv.scanPorts() }
+                    confirmServiceStop(item, signal: SIGKILL)
                 } label: {
                     Label("强制释放端口 (SIGKILL)", systemImage: "xmark.octagon")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(GhostButtonStyle(destructive: true))
+            }
+        }
+    }
+
+    // MARK: - Project Artifacts Context Inspector
+
+    var projectsGuideRail: some View {
+        let total = inv.projectArtifacts.reduce(0) { $0 + $1.size }
+        return VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("闲置项目瘦身说明")
+            HStack(spacing: 8) {
+                metric("构建依赖项", "\(inv.projectArtifacts.count) 项")
+                metric("总计占用", humanSize(total))
+            }
+            SurfaceCard(padding: 13, tint: T.green) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("根据项目清单识别构建产物")
+                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
+                    Text("清理前请检查目录内容，确认没有手动保存的文件。移入废纸篓的目录可从清理记录还原。")
+                        .font(.system(size: 11.5)).foregroundStyle(T.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    func projectDetail(_ item: ProjectArtifactItem) -> some View {
+        let tint = Color(nsColor: nsColor(item.kind.tint))
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.kind.icon)
+                    .font(.system(size: 22))
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.projectName).font(.system(size: 14, weight: .semibold)).foregroundStyle(T.text1)
+                        .lineLimit(2)
+                    Text("\(item.artifactName) · \(humanSize(item.size))")
+                        .font(.system(size: 11.5)).foregroundStyle(T.text2)
+                }
+                Spacer()
+                Button { ui.selectedProjectID = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(GhostButtonStyle())
+            }
+
+            SurfaceCard(padding: 12, tint: tint) {
+                Text(item.kind.rebuildHint)
+                    .font(.system(size: 11.5)).foregroundStyle(T.text1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                metaRow("项目活跃", relativeDate(item.lastActive))
+                metaRow("依赖类型", item.kind.rawValue)
+                metaRow("项目路径", item.projectURL.path)
+            }
+
+            HStack(spacing: 8) {
+                Button("打开项目目录") {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.projectURL])
+                }
+                .buttonStyle(GhostButtonStyle())
+                Button("定位 \(item.artifactName)") {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.artifactURL])
+                }
+                .buttonStyle(GhostButtonStyle())
+            }
+
+            Button {
+                previewProjectsCleanup([item])
+            } label: {
+                Label("将 \(item.artifactName) 移到废纸篓", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(GhostButtonStyle(destructive: true))
+        }
+    }
+
+    // MARK: - Local AI Models Context Inspector
+
+    var modelsGuideRail: some View {
+        let items = inv.localModels
+        let shared = items.filter { $0.sharedWeights }.count
+        return VStack(alignment:.leading,spacing:14) {
+            runtimeRail
+            sectionTitle("来源与占用")
+            SurfaceCard(padding:14) {
+                VStack(alignment:.leading,spacing:12) {
+                    ForEach(AIModelProvider.allCases) { provider in
+                        let group = items.filter { $0.provider == provider }
+                        let bytes = provider == .ollama ? inv.ollamaModelBytes : group.reduce(Int64(0)) { $0 + $1.size }
+                        if !group.isEmpty {
+                            let incomplete = group.contains { $0.scanIssue != nil }
+                            let tint = Color(nsColor:nsColor(provider.tint))
+                            Button {
+                                ui.modelScope = "全部"
+                                ui.modelProviderFilter = provider
+                            } label: {
+                                HStack {
+                                    Image(systemName:provider.icon).foregroundStyle(tint)
+                                    Text(provider.rawValue + " · " + String(group.count))
+                                    Spacer()
+                                    Text(incomplete && bytes == 0 ? "未知" : (incomplete ? "≥" : "") + humanSize(bytes)).monospacedDigit()
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            if bytes > 0 {
+                                ProgressView(value:Double(bytes)/Double(max(1,inv.localModelStorageBytes))).tint(tint)
+                            }
+                        }
+                    }
+                }
+            }
+            sectionTitle("资产检查")
+            VStack(alignment:.leading,spacing:10) {
+                ForEach(["待检查","共享权重","名称相近"],id:\.self) { scope in
+                    let count = scope == "共享权重" ? shared : items.filter { scope == "待检查" ? $0.scanIssue != nil : $0.hasRelatedModel }.count
+                    Button {
+                        ui.modelScope = scope
+                        ui.modelProviderFilter = nil
+                    } label: {
+                        HStack { Text(scope); Spacer(); Text("\(count) 项"); Image(systemName:"chevron.right") }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(count == 0)
+                }
+            }
+            Divider()
+            Toggle("跨页面记录 Ollama 加载",isOn:$observeOllamaInBackground).toggleStyle(.switch).controlSize(.small)
+            Text(observeOllamaInBackground ? "主窗口打开时，离开模型页或切到后台后每分钟检查一次本机服务。" : "仅在模型页处于前台时检查本机服务。")
+                .font(.caption).foregroundStyle(T.text2)
+            let days = ui.observationDays.count
+            Text("近 90 天有 \(days) 天成功采样").font(.callout.weight(.medium))
+            let candidates = items.filter { recoveryCandidate($0) }
+            Button {
+                ui.modelScope = "回收候选"
+                ui.modelProviderFilter = nil
+            } label: {
+                HStack {
+                    Text("回收候选 · \(candidates.count) 项")
+                    Spacer()
+                    Text(humanSize(candidates.reduce(Int64(0)) { $0 + ($1.estimatedRemovalBytes ?? 0) }))
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(candidates.isEmpty)
+            Text(ui.runtime == nil ? "连接本机 Ollama 后评估回收候选。" : days < ModelObservation.minimumDays ? "至少需要 30 个采样日。没有加载记录的模型不会列为候选。" : "仅列出有记录且近 90 天未观察到再次加载的标签。采样可能遗漏短时使用，清理前请核实。").font(.caption).foregroundStyle(T.text2)
+            Text("名称相近仅供比较。共享权重按同一 Ollama 目录的模型分片摘要判断。").font(.caption).foregroundStyle(T.text2)
+        }
+    }
+
+    func modelDetail(_ item: LocalModelItem) -> some View {
+        let tint = Color(nsColor: nsColor(item.provider.tint))
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.provider.icon)
+                    .font(.system(size: 22))
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.displayName).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(T.text1)
+                        .lineLimit(2)
+                    Text("\(item.provider.rawValue) · \(item.sizeLabel)")
+                        .font(.system(size: 11.5)).foregroundStyle(T.text2)
+                }
+                Spacer()
+                Button { ui.selectedModelID = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(GhostButtonStyle())
+            }
+
+            projectLinks(item)
+            runtimeDetail(item)
+            if let issue = item.scanIssue {
+                Label(issue,systemImage:"exclamationmark.triangle.fill").foregroundStyle(T.amber)
+                Text(item.provider == .ollama ? "当前目录的清单或分片不完整。请核对模型目录、外置磁盘和下载状态。仅统计已读到的分片。" : "部分目录无法读取，请核对访问权限。")
+                    .font(.callout).foregroundStyle(T.text2)
+            } else if item.provider != .hfDataset {
+                InferenceCard(item: item, monitor: monitor).id(item)
+                if item.provider == .ollama {
+                    BenchmarkCard(item: item).id(item)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                metaRow("模型标识", item.displayName)
+                if item.provider == .ollama {
+                    metaRow("上次观察加载", item.manifestDigest.flatMap { ui.lastLoaded[$0] }?.formatted() ?? "暂无记录")
+                    metaRow("标签引用大小", item.sizeLabel)
+                    if let shared = item.sharedBytes { metaRow("共享分片",humanSize(shared)) }
+                    metaRow("移除后预计释放", item.estimatedRemovalBytes.map(humanSize) ?? "暂无完整数据")
+                }
+                metaRow("最后更新", relativeDate(item.modified))
+                metaRow("缓存路径", item.url.path)
+            }
+
+            HStack(spacing: 8) {
+                Button("复制标识") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.displayName, forType: .string)
+                    showToast("已复制：\(item.displayName)")
+                }
+                .buttonStyle(GhostButtonStyle())
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                }
+                .buttonStyle(GhostButtonStyle())
+            }
+
+            if item.canTrashDirectly {
+                Button {
+                    previewModelsCleanup([item])
+                } label: {
+                    Label("移到废纸篓", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(GhostButtonStyle(destructive: true))
+            } else if item.provider == .custom {
+                Text("只读目录 · 仅统计此层 GGUF 与 Safetensors 权重，不包含其他项目文件。").font(.caption).foregroundStyle(T.text2)
+            } else if inv.isUsingConfiguredOllamaRoot, let cmd = item.ollamaRemovalCommand {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(cmd, forType: .string)
+                    showToast("已复制：\(cmd)")
+                } label: {
+                    Label("复制移除命令", systemImage: "terminal")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(GhostButtonStyle())
+            } else {
+                Text("请在使用此目录的 Ollama 实例中移除该标签。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(T.text2)
             }
         }
     }

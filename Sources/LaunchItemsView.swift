@@ -68,16 +68,16 @@ extension ContentView {
 
     func trashUserLaunchItem(_ item: LaunchItem) {
         guard item.canToggle else { return }
-        Inventory.setLaunchItem(item, enabled: false)
-        let res = Trash.moveToTrash([item.plist])
-        if res.ok > 0 {
-            inv.recordCleanup(title: "移除启动项「\(item.label)」", itemCount: 1, bytes: 0)
+        let row = CleanupPreviewItem(url: item.plist, name: item.label, bytes: Inventory.directorySize(item.plist),
+                                     reason: "当前用户的启动项配置。",
+                                     impact: "将尝试停用启动项并移走配置。还原文件后可在启动项页面重新启用。")
+        ui.cleanupPreview = CleanupPreview(title: "确认移除启动项", items: [row]) {
+            Inventory.setLaunchItem(item, enabled: false)
+            let result = Trash.moveToTrash([(item.plist, row.bytes)])
+            showCleanupResult(result, title: "移除启动项「\(item.label)」")
+            if ui.selectedLaunchID == item.id { ui.selectedLaunchID = nil }
+            inv.scanLaunchItems()
         }
-        showToast(res.failed == 0 ? "已停用并将启动配置移到废纸篓" : "移除启动项失败",
-                  showTrashButton: res.ok > 0,
-                  isWarning: res.failed > 0)
-        if ui.selectedLaunchID == item.id { ui.selectedLaunchID = nil }
-        inv.scanLaunchItems()
     }
 
     var launchArea: some View {
@@ -418,7 +418,7 @@ extension ContentView {
             if let app = linked {
                 Button("查看关联 App「\(app.name)」") {
                     ui.selection = app.id
-                    ui.viewMode = .list
+                    showInstalledApps()
                 }
             }
             Button("在访达中显示配置文件") { NSWorkspace.shared.activateFileViewerSelecting([item.plist]) }

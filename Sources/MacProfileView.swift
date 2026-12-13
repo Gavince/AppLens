@@ -14,13 +14,13 @@ extension ContentView {
                         Text("本机透视")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(T.text1)
-                        Text("完整呈现硬件拓扑、系统环境与开发工具链，助你精准调优与排错")
+                        Text("硬件档案与本地推理评估")
                             .font(.system(size: 12))
                             .foregroundStyle(T.text2)
                     }
                     Spacer()
                     Button {
-                        let md = p.markdownReport(
+                        let md = p.markdownReport(hardware:inv.hardware,
                             disk: inv.disk,
                             monitor: monitor,
                             appCount: inv.apps.count,
@@ -32,7 +32,7 @@ extension ContentView {
                     } label: {
                         Label("复制配置报告", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(PrimaryButtonStyle()).disabled(inv.loadingMacProfile || inv.scanningHardware)
 
                     Button { inv.loadMacProfile() } label: {
                         Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
@@ -53,116 +53,105 @@ extension ContentView {
                                 .foregroundStyle(swapHigh ? T.red : T.amber)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(swapHigh
-                                     ? "当前 Swap 已占用 \(humanSize(monitor.swapUsed))，物理内存偏紧"
+                                     ? "Swap 已占用 \(humanSize(monitor.swapUsed))，建议检查内存压力"
                                      : "Macintosh HD 可用空间偏低（\(humanSize(inv.disk.available))）")
                                     .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
                                 Text(swapHigh
-                                     ? "关闭不用的高内存日常应用可立刻缓解内存压力并提升响应速度。"
+                                     ? "在运行状态中查看高内存进程和当前负载。"
                                      : "建议保留 15%–20% 可用空间以维持 APFS 与 SSD 最佳性能。")
                                     .font(.system(size: 11)).foregroundStyle(T.text2)
                             }
                             Spacer()
                             if swapHigh {
-                                Button("去释放内存") {
-                                    ui.trainingMode = true
+                                Button("查看内存与进程") {
+                                    ui.trainingMode = false
                                     ui.viewMode = .live
                                 }
                                 .buttonStyle(PrimaryButtonStyle(tint: T.red))
                             }
                             if diskLow {
-                                Button("去清理空间") { ui.viewMode = .overview }
+                                Button("查看磁盘占用") { ui.viewMode = .overview }
                                     .buttonStyle(GhostButtonStyle())
                             }
                         }
                     }
                 }
 
-                // Clean Apple-native Hero Machine Card (zero GPU overhead)
-                let memRatio = monitor.memTotal > 0 ? Double(monitor.memUsed) / Double(monitor.memTotal) : 0
-                let thermal = monitor.thermalAssessment
-                SurfaceCard(padding: 18, tint: T.blue) {
-                    HStack(spacing: 16) {
-                        Image(systemName: p.battery.present ? "laptopcomputer" : "desktopcomputer")
-                            .font(.system(size: 36, weight: .light))
-                            .foregroundStyle(T.blue)
-                            .frame(width: 60, height: 60)
-                            .background(T.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 8) {
-                                Text(p.friendlyModel)
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundStyle(T.text1)
-                                Text(p.modelID)
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(T.text3)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(T.layer3.opacity(0.7), in: Capsule())
-                            }
-                            Text("\(p.chipName) · \(memGB) GB 统一内存 · macOS \(p.osVersion) (\(p.osBuild))")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(T.text2)
-
-                            HStack(spacing: 8) {
-                                if p.perfCores > 0 {
-                                    specPill("性能核 \(p.perfCores)P", tint: T.blue)
-                                    specPill("能效核 \(p.effCores)E", tint: T.teal)
-                                } else {
-                                    specPill("\(p.totalCores) 核 CPU", tint: T.blue)
-                                }
-                                specPill(p.gpuName, tint: T.purple)
-                                specPill("Rosetta 2: \(p.rosettaInstalled ? "已装" : "未装")",
-                                         tint: p.rosettaInstalled ? T.amber : T.green)
-                            }
-                            .padding(.top, 2)
-                        }
-
-                        Spacer(minLength: 12)
-
-                        // Quick live health trio
-                        HStack(spacing: 14) {
-                            heroStatusBadge(
-                                title: "内存占用",
-                                value: "\(Int(round(memRatio * 100)))%",
-                                color: memRatio >= 0.85 ? T.red : (memRatio >= 0.72 ? T.amber : T.green)
-                            )
-                            heroStatusBadge(
-                                title: "可用磁盘",
-                                value: humanSize(inv.disk.available),
-                                color: inv.disk.usedRatio > 0.85 ? T.red : T.blue
-                            )
-                            heroStatusBadge(
-                                title: "散热状态",
-                                value: thermal.title,
-                                color: thermal.level >= 2 ? T.red : (thermal.level == 1 ? T.amber : T.green)
-                            )
-                        }
+                machineIdentity(p, memory:memGB)
+                HStack {
+                    Picker("本机视图",selection:$ui.machineTab) {
+                        Text("硬件概览").tag(0)
+                        Text("AI 开发能力").tag(1)
+                        Text("显示与连接").tag(2)
+                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:390)
+                    Spacer()
+                    if inv.scanningHardware || inv.loadingMacProfile {
+                        ProgressView().controlSize(.small)
+                        Text("读取硬件中").foregroundStyle(T.text2)
                     }
                 }
-
+                if ui.machineTab == 1 {
+                    MacInferenceView(monitor:monitor)
+                    HStack {
+                        Button("模型管理",systemImage:"brain.head.profile") { ui.viewMode = .models }
+                        Button("开发环境",systemImage:"terminal") { navigate(.environment) }
+                    }.buttonStyle(GhostButtonStyle())
+                } else if ui.machineTab == 2 {
+                    connections
+                } else {
                 // 2x2 Hardware & System Grid
                 HStack(alignment: .top, spacing: 14) {
                     SurfaceCard(padding: 15) {
                         VStack(alignment: .leading, spacing: 9) {
                             cardHeader("cpu", T.blue, "处理器与图形")
                             specRow("芯片型号", p.chipName)
-                            specRow("核心拓扑", p.perfCores > 0
+                            specRow("核心拓扑", p.totalCores == 0 ? "未读取" : p.perfCores > 0
                                     ? "\(p.totalCores) 核（\(p.perfCores) 性能核 + \(p.effCores) 能效核）"
                                     : "\(p.totalCores) 核")
                             specRow("指令架构", p.arch)
-                            specRow("图形处理器", p.gpuName)
+                            specRow("图形处理器", inv.hardware.gpu == "—" ? p.gpuName : inv.hardware.gpu)
+                            specRow("Metal 设备", inv.hardware.metal)
+                            specRow("内存规格", inv.hardware.memory)
+                            specRow("内存页大小", "\(p.pageSizeBytes / 1024) KiB")
+                            if p.chipName == "Apple M2 Pro" || p.chipName == "Apple M2 Max" {
+                                specRow("神经网络引擎","16 核 · 15.8 TOPS（标称）")
+                                specRow("内存带宽",p.chipName == "Apple M2 Pro" ? "200 GB/s（标称）" : "400 GB/s（标称）")
+                                Link("Apple 芯片规格 ↗",destination:URL(string:"https://www.apple.com/newsroom/2023/01/apple-unveils-m2-pro-and-m2-max-next-generation-chips-for-next-level-workflows/")!).font(.caption)
+                            }
                             specRow("当前散热", monitor.thermalAssessment.title)
                         }
                     }
 
                     SurfaceCard(padding: 15) {
                         VStack(alignment: .leading, spacing: 9) {
-                            cardHeader("memorychip", T.purple, "内存与储存")
-                            specRow("统一内存", "\(memGB) GB（页大小 \(p.pageSizeBytes / 1024) KB）")
-                            specRow("物理占用", "\(humanSize(monitor.memUsed)) / \(humanSize(monitor.memTotal))")
-                            specRow("虚拟内存", monitor.swapUsed > 0 ? "\(humanSize(monitor.swapUsed)) / \(humanSize(monitor.swapTotal))" : "几乎未用")
-                            specRow("Macintosh HD", "可用 \(humanSize(inv.disk.available)) / 共 \(humanSize(inv.disk.total))")
-                            specRow("已安装应用", "\(inv.apps.count) 个（Intel 转译 \(inv.intelApps.count) 个）")
+                            HStack {
+                                cardHeader("memorychip", T.purple, "内存与 SSD 健康")
+                                Spacer()
+                                if !p.ssd.hasSmartctl {
+                                    Button {
+                                        let cmd = "brew install smartmontools"
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(cmd, forType: .string)
+                                        showToast("已复制：\(cmd)，安装后可查看终身 TBW 写入量")
+                                    } label: {
+                                        Text("启用 TBW 寿命检测")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(T.accent)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("复制 brew install smartmontools 以读取 NVMe 终身累计写入量与磨损度")
+                                }
+                            }
+                            specRow("物理内存", "\(memGB) GB（已用 \(humanSize(monitor.memUsed)) · Swap \(humanSize(monitor.swapUsed))）")
+                            specRow("NVMe 设备", inv.hardware.drives)
+                            specRow("系统盘", "\(p.ssd.mediaName) · \(p.ssd.smartStatus)")
+                            specRow("各盘累计最大", p.ssd.sessionBytesRead == 0 && p.ssd.sessionBytesWritten == 0 ? "未读取" : "读 \(humanSize(p.ssd.sessionBytesRead)) · 写 \(humanSize(p.ssd.sessionBytesWritten))")
+                            if let tbw = p.ssd.lifetimeTBW {
+                                let wearStr = p.ssd.wearPercentUsed.map { " · 磨损 \($0)%" } ?? ""
+                                specRow("终身累计写入", "\(tbw)\(wearStr)")
+                            }
+                            if let hours = p.ssd.powerOnHours { specRow("通电时间","\(hours) 小时") }
+                            specRow("卷空间", "可用 \(humanSize(inv.disk.available)) / 共 \(humanSize(inv.disk.total))")
                         }
                     }
                 }
@@ -172,6 +161,7 @@ extension ContentView {
                         VStack(alignment: .leading, spacing: 9) {
                             cardHeader("apple.terminal", T.teal, "系统与运行环境")
                             specRow("macOS 版本", "\(p.osVersion) (Build \(p.osBuild))")
+                            specRow("Rosetta 2",p.arch == "arm64" ? (p.rosettaInstalled ? "已检测到" : "未检测到") : "—")
                             specRow("Darwin 内核", p.kernelVersion)
                             specRow("主机名", p.hostName)
                             specRow("已开机时长", monitor.uptimeText)
@@ -184,19 +174,21 @@ extension ContentView {
                             cardHeader(p.battery.present ? "battery.100" : "bolt.fill", T.green, "电源与电池健康")
                             if p.battery.present {
                                 specRow("供电模式", p.battery.onAC ? "交流电源" : "电池供电")
-                                specRow("当前电量", "\(p.battery.percent)%\(p.battery.charging ? "（充电中）" : "")")
+                                specRow("当前电量", p.battery.percent < 0 ? "—" : "\(p.battery.percent)%\(p.battery.charging ? "（充电中）" : "")")
                                 specRow("循环次数", p.battery.cycleCount.map { "\($0) 次" } ?? "—")
-                                specRow("电池健康度", p.battery.maxCapacityPct.map { "\($0)%" } ?? "—")
+                                specRow("满充 / 设计", [p.battery.fullCapacity,p.battery.designCapacity].map { $0.map { "\($0) mAh" } ?? "—" }.joined(separator:" / "))
+                                specRow("估算健康度", p.battery.maxCapacityPct.map { "\($0)%" } ?? "—")
                                 specRow("防休眠守护", monitor.preventSleep ? "已开启 (caffeinate)" : "未开启")
                             } else {
-                                specRow("供电模式", "交流电源（台式 Mac）")
+                                specRow("电池", "未检测到内置电池")
                                 specRow("防休眠守护", monitor.preventSleep ? "已开启 (caffeinate)" : "未开启")
-                                specRow("建议", "持续高负载训练无电池功耗墙限制")
+
                             }
                         }
                     }
                 }
 
+                DisclosureGroup("开发工具快检") {
                 // Developer & AI Toolchain Grid
                 SurfaceCard(padding: 16) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -248,33 +240,76 @@ extension ContentView {
                     }
                 }
 
-                // Compact Hardware Reference Strip
-                let aiTier = p.aiMemoryTierAdvice
-                SurfaceCard(padding: 15) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            cardHeader("slider.horizontal.3", T.purple, "基于本机硬件的参考基准")
-                            Spacer()
-                            Button("前往训练模式") {
-                                ui.trainingMode = true
-                                ui.viewMode = .live
-                            }
-                            .font(.system(size: 11))
-                            .buttonStyle(.plain)
-                            .foregroundStyle(T.accent)
-                        }
-                        HStack(spacing: 12) {
-                            refCell("编译推荐并发", "make -j\(p.recommendedConcurrency)", "基于 \(p.perfCores > 0 ? "\(p.perfCores) 性能核" : "\(p.totalCores) 核")")
-                            refCell("DataLoader 进程", "num_workers = \(p.recommendedDataLoaderWorkers)", "平衡读盘与主线程")
-                            refCell("本地模型参考", aiTier.tier, "详见「运行状态 → 训练模式」")
-                        }
-                    }
+                }
                 }
             }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(T.bgBase)
+    }
+
+    private func machineIdentity(_ p:MacProfile,memory:Int) -> some View {
+        SurfaceCard(padding:18,tint:T.blue) {
+            VStack(alignment:.leading,spacing:16) {
+                HStack(spacing:14) {
+                    Image(systemName:p.friendlyModel.contains("MacBook") || p.battery.present ? "laptopcomputer" : p.friendlyModel.contains("mini") ? "macmini" : p.friendlyModel.contains("Studio") ? "macstudio" : "desktopcomputer")
+                        .font(.system(size:39,weight:.light)).foregroundStyle(T.blue).frame(width:64)
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(p.friendlyModel).font(.title2.bold())
+                        Text(p.chipName + "  ·  macOS " + p.osVersion + "  ·  " + p.modelID).foregroundStyle(T.text2)
+                    }
+                    Spacer()
+                    Button("运行状态",systemImage:"waveform.path.ecg") { navigate(.processes) }
+                    Button("存储空间",systemImage:"internaldrive") { ui.viewMode = .overview }
+                }.buttonStyle(GhostButtonStyle())
+                Divider()
+                HStack(spacing:16) {
+                    keyMetric("CPU","cpu",p.totalCores > 0 ? "\(p.totalCores) 核" : "—",T.blue)
+                    keyMetric("GPU","square.stack.3d.up",inv.hardware.cores == "—" ? "—" : inv.hardware.cores + " 核",T.purple)
+                    keyMetric(p.arch == "arm64" ? "统一内存" : "物理内存","memorychip","\(memory) GB",T.teal)
+                    keyMetric("卷可用空间","internaldrive",inv.disk.total > 0 ? humanSize(inv.disk.available) : "—",T.amber)
+                }
+            }
+        }
+    }
+
+    private func keyMetric(_ name:String,_ icon:String,_ value:String,_ tint:Color) -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            Label(name,systemImage:icon).font(.callout).foregroundStyle(tint)
+            Text(value).font(.system(size:21,weight:.semibold,design:.rounded)).monospacedDigit()
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private var connections:some View {
+        let h = inv.hardware
+        let screens = NSScreen.screens.map { screen in
+            let hz = screen.maximumFramesPerSecond
+            let size = screen.frame.size
+            let name = screen.localizedName
+            let hdr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 ? " · 支持 EDR" : ""
+            return name + " · \(Int(size.width)) × \(Int(size.height)) pt" + (hz > 0 ? " · 最高 \(hz) Hz" : "") + hdr
+        }
+        return VStack(alignment:.leading,spacing:14) {
+            SurfaceCard(padding:16) {
+                VStack(alignment:.leading,spacing:12) {
+                    cardHeader("display",T.blue,"显示器与网络")
+                    specRow("显示器",screens.isEmpty ? "未读取" : screens.joined(separator:"\n"))
+                    if !h.displays.isEmpty { specRow("系统报告",h.displays.joined(separator:"\n")) }
+                    specRow("Wi-Fi",h.wifi)
+                    specRow("以太网",h.ethernet.isEmpty ? "未读取" : h.ethernet.joined(separator:" · "))
+                }
+            }
+            SurfaceCard(padding:16) {
+                VStack(alignment:.leading,spacing:12) {
+                    cardHeader("cable.connector",T.teal,"连接设备")
+                    specRow("USB",h.usb.isEmpty ? "—" : h.usb.joined(separator:" · "))
+                    specRow("Thunderbolt",h.thunderbolt.isEmpty ? "—" : h.thunderbolt.joined(separator:" · "))
+                    specRow("蓝牙",h.bluetooth.isEmpty ? "—" : h.bluetooth.joined(separator:" · "))
+                }
+            }
+            Text(h.failed ? "读取系统报告失败，请刷新重试。" : "— 表示未检测到设备或系统未返回信息。外设名称仅在本页显示。").font(.caption).foregroundStyle(T.text2)
+        }
     }
 
     private func cardHeader(_ icon: String, _ tint: Color, _ title: String) -> some View {
@@ -290,42 +325,6 @@ extension ContentView {
         }
     }
 
-    private func specPill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 7).padding(.vertical, 2.5)
-            .background(tint.opacity(0.12), in: Capsule())
-    }
-
-    private func heroStatusBadge(title: String, value: String, color: Color) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(T.text3)
-            Text(value)
-                .font(.system(size: 14, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(color)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(T.layer1.opacity(0.75), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(T.border1, lineWidth: 1))
-    }
-
-    private func refCell(_ title: String, _ value: String, _ note: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10.5)).foregroundStyle(T.text3)
-            Text(value).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(T.text1)
-                .lineLimit(1)
-            Text(note).font(.system(size: 10)).foregroundStyle(T.text2).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(T.layer1.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(T.border1, lineWidth: 1))
-    }
-
     private func specRow(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(k)
@@ -336,7 +335,7 @@ extension ContentView {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(T.text1)
                 .textSelection(.enabled)
-                .lineLimit(2)
+                .fixedSize(horizontal:false,vertical:true)
             Spacer(minLength: 0)
         }
     }

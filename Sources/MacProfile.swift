@@ -1,5 +1,17 @@
 import Foundation
 import AppKit
+import IOKit
+
+struct SSDHealthInfo {
+    let mediaName: String
+    let smartStatus: String
+    let sessionBytesRead: Int64
+    let sessionBytesWritten: Int64
+    let lifetimeTBW: String?
+    let wearPercentUsed: Int?
+    let powerOnHours: Int?
+    let hasSmartctl: Bool
+}
 
 struct DevToolStatus: Identifiable, Hashable {
     var id: String { name }
@@ -16,6 +28,8 @@ struct BatteryInfo {
     let onAC: Bool
     let cycleCount: Int?
     let maxCapacityPct: Int?
+    var fullCapacity:Int? = nil
+    var designCapacity:Int? = nil
 }
 
 struct MacProfile {
@@ -34,20 +48,24 @@ struct MacProfile {
     let hostName: String
     let arch: String
     let battery: BatteryInfo
+    let ssd: SSDHealthInfo
     let devTools: [DevToolStatus]
     let rosettaInstalled: Bool
 
     static func empty() -> MacProfile {
         MacProfile(
             modelID: "—", friendlyModel: "Mac", chipName: "正在读取…",
-            totalCores: ProcessInfo.processInfo.activeProcessorCount,
-            perfCores: 0, effCores: 0, gpuName: "Apple GPU",
+            totalCores: 0,
+            perfCores: 0, effCores: 0, gpuName: "—",
             memoryBytes: Int64(ProcessInfo.processInfo.physicalMemory),
             pageSizeBytes: Int64(getpagesize()),
             osVersion: "—", osBuild: "—", kernelVersion: "—",
             hostName: ProcessInfo.processInfo.hostName,
-            arch: "arm64",
+            arch: "—",
             battery: BatteryInfo(present: false, percent: 100, charging: false, onAC: true, cycleCount: nil, maxCapacityPct: nil),
+            ssd: SSDHealthInfo(mediaName: "—", smartStatus: "读取中…",
+                               sessionBytesRead: 0, sessionBytesWritten: 0,
+                               lifetimeTBW: nil, wearPercentUsed: nil, powerOnHours: nil, hasSmartctl: false),
             devTools: [],
             rosettaInstalled: false
         )
@@ -63,38 +81,27 @@ struct MacProfile {
 
     var aiMemoryTierAdvice: (tier: String, inference: String, fineTune: String) {
         let gb = Double(memoryBytes) / (1024 * 1024 * 1024)
-        if gb >= 60 {
-            return ("高配统一内存 (\(Int(round(gb))) GB)",
-                    "可流畅本地运行 32B–70B (4-bit) 大模型，多任务余量充裕。",
-                    "适合 14B–32B QLoRA 微调或 7B 全参数微调。")
-        } else if gb >= 30 {
-            return ("中大型统一内存 (\(Int(round(gb))) GB)",
-                    "适合 14B–32B (4-bit) 本地推理，7B–8B 可开大上下文。",
-                    "推荐 7B–14B 4-bit QLoRA（MLX / PyTorch MPS），开启 Gradient Checkpointing。")
-        } else if gb >= 14 {
-            return ("主流统一内存 (\(Int(round(gb))) GB)",
-                    "最适合 3B–8B (4-bit) 量化模型推理（MLX / Ollama / llama.cpp）。",
-                    "微调建议选 1.5B–7B 4-bit LoRA/QLoRA，micro batch 设 1–2 并配合梯度累积，避免触发 Swap。")
-        } else {
-            return ("紧凑统一内存 (\(Int(round(gb))) GB)",
-                    "建议运行 1.5B–3B (4-bit) 轻量端侧模型。",
-                    "本地训练建议仅跑轻量脚本/小模型，大模型优先用云端 GPU。")
-        }
+        return ("\(Int(gb.rounded())) GiB 物理内存",
+                "请在本机透视的 AI 开发能力中按精度、上下文和实时余量评估。",
+                "训练还需要梯度、优化器和激活值空间，不能直接套用推理估算。")
     }
 
-    func markdownReport(disk: DiskSpace, monitor: SystemMonitor, appCount: Int, intelCount: Int) -> String {
+    func markdownReport(hardware:MacHardware, disk: DiskSpace, monitor: SystemMonitor, appCount: Int, intelCount: Int) -> String {
         let memGB = String(format: "%.0f GB", Double(memoryBytes) / (1024 * 1024 * 1024))
-        let coreDesc = perfCores > 0 ? "\(totalCores) 核 (\(perfCores) 性能核 + \(effCores) 能效核)" : "\(totalCores) 核"
+        let coreDesc = totalCores == 0 ? "未读取" : perfCores > 0 ? "\(totalCores) 核 (\(perfCores) 性能核 + \(effCores) 能效核)" : "\(totalCores) 核"
         let toolsLine = devTools.filter { $0.installed }.map { "\($0.name) (\($0.detail))" }.joined(separator: ", ")
-        let battLine = battery.present
+        let battLine = !battery.present || battery.percent < 0 ? "未读取电量" : battery.present
             ? "\(battery.percent)% · \(battery.onAC ? "交流电" : "电池")\(battery.cycleCount.map { " · 循环 \($0) 次" } ?? "")"
             : "台式 Mac (交流电)"
         return """
-        ## My Mac 硬件与环境报告（由 AppLens 生成）
+        ## My Mac 硬件与环境报告（由 MacLens 生成）
         - **机型**：\(friendlyModel) (`\(modelID)`)
         - **芯片**：\(chipName) · \(coreDesc) · 架构 `\(arch)`
-        - **GPU**：\(gpuName)
-        - **统一内存**：\(memGB)（页大小 \(pageSizeBytes / 1024) KB）
+        - **GPU**：\(hardware.gpu) · 核心数 \(hardware.cores)
+        - **Metal 设备**：\(hardware.metal)
+        - **内存规格**：\(hardware.memory)
+        - **NVMe**：\(hardware.drives)
+        - **物理内存**：\(memGB)（页大小 \(pageSizeBytes / 1024) KB）
         - **系统版本**：macOS \(osVersion) (\(osBuild)) · Kernel \(kernelVersion)
         - **储存空间**：Macintosh HD 可用 \(humanSize(disk.available)) / 共 \(humanSize(disk.total))
         - **电源与散热**：\(battLine) · 散热状态：\(monitor.thermalAssessment.title)
@@ -116,32 +123,34 @@ struct MacProfile {
         let chip = sysctlStr("machdep.cpu.brand_string")
         let pCores = sysctlInt("hw.perflevel0.physicalcpu")
         let eCores = sysctlInt("hw.perflevel1.physicalcpu")
-        let ncpu = max(sysctlInt("hw.ncpu"), ProcessInfo.processInfo.activeProcessorCount)
+        let ncpu = sysctlInt("hw.physicalcpu")
         let osVer = sysctlStr("kern.osproductversion")
         let osBuild = sysctlStr("kern.osversion")
         let kernel = sysctlStr("kern.osrelease")
         let arch = Inventory.run("/usr/bin/uname", ["-m"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let gpuStats = SystemMonitor.sampleGPU()
         let battery = readBattery()
+        let ssd = readSSDHealth()
         let rosetta = FileManager.default.fileExists(atPath: "/Library/Apple/usr/share/rosetta/rosetta")
         let tools = detectDevTools()
 
         return MacProfile(
             modelID: modelID.isEmpty ? "Unknown" : modelID,
             friendlyModel: friendlyModelName(modelID),
-            chipName: chip.isEmpty ? "Apple Silicon" : chip,
+            chipName: chip.isEmpty ? "未读取" : chip,
             totalCores: ncpu,
             perfCores: pCores,
             effCores: eCores,
-            gpuName: gpuStats.modelName,
+            gpuName: gpuStats.modelName == "Apple GPU" ? "—" : gpuStats.modelName,
             memoryBytes: Int64(ProcessInfo.processInfo.physicalMemory),
             pageSizeBytes: Int64(getpagesize()),
             osVersion: osVer.isEmpty ? ProcessInfo.processInfo.operatingSystemVersionString : osVer,
             osBuild: osBuild.isEmpty ? "—" : osBuild,
             kernelVersion: kernel.isEmpty ? "—" : kernel,
             hostName: ProcessInfo.processInfo.hostName,
-            arch: arch.isEmpty ? "arm64" : arch,
+            arch: sysctlInt("hw.optional.arm64") == 1 ? "arm64" : (arch.isEmpty ? "未读取" : arch),
             battery: battery,
+            ssd: ssd,
             devTools: tools,
             rosettaInstalled: rosetta
         )
@@ -189,21 +198,103 @@ struct MacProfile {
         return map[id] ?? (id.isEmpty ? "Mac" : "Mac (\(id))")
     }
 
+    private static func readSSDHealth() -> SSDHealthInfo {
+        // 1. Session cumulative block I/O from IOKit IOBlockStorageDriver
+        var bytesRead: Int64 = 0
+        var bytesWritten: Int64 = 0
+        var iter: io_iterator_t = 0
+        if let matching = IOServiceMatching("IOBlockStorageDriver"),
+           IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS {
+            defer { IOObjectRelease(iter) }
+            var svc = IOIteratorNext(iter)
+            while svc != 0 {
+                defer {
+                    IOObjectRelease(svc)
+                    svc = IOIteratorNext(iter)
+                }
+                var props: Unmanaged<CFMutableDictionary>?
+                if IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                   let dict = props?.takeRetainedValue() as? [String: Any],
+                   let stats = dict["Statistics"] as? [String: Any] {
+                    if let r = stats["Bytes (Read)"] as? Int64 { bytesRead = max(bytesRead, r) }
+                    else if let r = stats["Bytes (Read)"] as? Int { bytesRead = max(bytesRead, Int64(r)) }
+                    if let w = stats["Bytes (Written)"] as? Int64 { bytesWritten = max(bytesWritten, w) }
+                    else if let w = stats["Bytes (Written)"] as? Int { bytesWritten = max(bytesWritten, Int64(w)) }
+                }
+            }
+        }
+
+        // 2. diskutil SMART verification & media name
+        var mediaName = "—"
+        var smartStatus = "SMART 未读取"
+        let du = Inventory.run("/usr/sbin/diskutil", ["info", "/"])
+        for line in du.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let k = parts[0].trimmingCharacters(in: .whitespaces)
+            let v = parts[1].trimmingCharacters(in: .whitespaces)
+            if k == "Device / Media Name" && !v.isEmpty { mediaName = v }
+            if k == "SMART Status" && !v.isEmpty {
+                smartStatus = v == "Verified" ? "已验证健康 (Verified)" : v
+            }
+        }
+
+        // 3. Optional lifetime NVMe SMART via smartctl if installed
+        let smartctlPaths = ["/opt/homebrew/bin/smartctl", "/opt/homebrew/sbin/smartctl",
+                             "/usr/local/bin/smartctl", "/usr/local/sbin/smartctl"]
+        var tbw: String? = nil
+        var wear: Int? = nil
+        var hours: Int? = nil
+        let smartBin = smartctlPaths.first { FileManager.default.isExecutableFile(atPath: $0) }
+        if let bin = smartBin {
+            let out = Inventory.run(bin, ["-a", "disk0"])
+            for line in out.split(separator: "\n") {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("Data Units Written:") {
+                    if let lb = t.firstIndex(of: "["), let rb = t.firstIndex(of: "]"), lb < rb {
+                        tbw = String(t[t.index(after: lb)..<rb])
+                    }
+                } else if t.hasPrefix("Percentage Used:") {
+                    let num = t.replacingOccurrences(of: "Percentage Used:", with: "")
+                        .replacingOccurrences(of: "%", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    wear = Int(num)
+                } else if t.hasPrefix("Power On Hours:") {
+                    let num = t.replacingOccurrences(of: "Power On Hours:", with: "")
+                        .replacingOccurrences(of: ",", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    hours = Int(num)
+                }
+            }
+        }
+
+        return SSDHealthInfo(
+            mediaName: mediaName,
+            smartStatus: smartStatus,
+            sessionBytesRead: bytesRead,
+            sessionBytesWritten: bytesWritten,
+            lifetimeTBW: tbw,
+            wearPercentUsed: wear,
+            powerOnHours: hours,
+            hasSmartctl: smartBin != nil
+        )
+    }
+
     private static func readBattery() -> BatteryInfo {
         let batt = Inventory.run("/usr/bin/pmset", ["-g", "batt"])
         let present = batt.contains("InternalBattery")
         let onAC = batt.isEmpty || batt.contains("AC Power")
-        let charging = batt.contains("charging;") && !batt.contains("discharging;")
-        var percent = 100
+        let charging = batt.contains("; charging;")
+        var percent = -1
         if let r = batt.range(of: #"\d+%"#, options: .regularExpression) {
-            percent = Int(batt[r].dropLast()) ?? 100
+            percent = Int(batt[r].dropLast()) ?? -1
         }
         var cycles: Int? = nil
         var healthPct: Int? = nil
+        var maxCap:Int?, designCap:Int?
         if present {
             let io = Inventory.run("/usr/sbin/ioreg", ["-rn", "AppleSmartBattery"])
-            var maxCap: Int? = nil
-            var designCap: Int? = nil
+
             for line in io.split(separator: "\n") {
                 let s = line.trimmingCharacters(in: .whitespaces)
                 if s.hasPrefix("\"CycleCount\" =") {
@@ -219,7 +310,7 @@ struct MacProfile {
             }
         }
         return BatteryInfo(present: present, percent: percent, charging: charging, onAC: onAC,
-                           cycleCount: cycles, maxCapacityPct: healthPct)
+                           cycleCount: cycles, maxCapacityPct: healthPct, fullCapacity:maxCap, designCapacity:designCap)
     }
 
     private static func detectDevTools() -> [DevToolStatus] {

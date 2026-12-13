@@ -6,7 +6,7 @@ extension ContentView {
         if ui.viewMode == .overview {
             return selectedApp != nil
         }
-        if ui.viewMode == .macInfo {
+        if ui.viewMode == .macInfo || ui.viewMode == .usage {
             return false
         }
         return true
@@ -38,6 +38,22 @@ extension ContentView {
                     } else {
                         largeFilesGuideRail
                     }
+                case .workspace:
+                    workspaceDetail
+                case .development:
+                    developmentDetail
+                case .projects:
+                    if let proj = selectedProjectArtifact {
+                        projectDetail(proj)
+                    } else {
+                        projectsGuideRail
+                    }
+                case .models:
+                    if let m = selectedLocalModel {
+                        modelDetail(m)
+                    } else {
+                        modelsGuideRail
+                    }
                 case .launch:
                     if let item = selectedLaunchItem {
                         launchDetail(item)
@@ -56,7 +72,7 @@ extension ContentView {
                     } else {
                         liveHealthRail
                     }
-                case .macInfo:
+                case .usage, .macInfo:
                     EmptyView()
                 }
             }
@@ -131,7 +147,7 @@ extension ContentView {
                         Spacer(minLength: 4)
                         Button("全选") {
                             ui.selected = Set(suggestions.map { $0.app.id })
-                            ui.viewMode = .list
+                            showInstalledApps()
                         }
                         .buttonStyle(GhostButtonStyle())
                     }
@@ -249,9 +265,9 @@ extension ContentView {
             }
 
             Button {
-                ui.confirmBatch = true
+                requestAppRemoval(selectedApps)
             } label: {
-                Label("移到废纸篓 (\(humanSize(selectedSize)))", systemImage: "trash")
+                Label("查看卸载方式", systemImage: "trash")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(GhostButtonStyle(destructive: true))
@@ -285,29 +301,19 @@ extension ContentView {
             HStack(spacing: 6) {
                 badgePill(app.arch.rawValue,
                           tint: app.arch == .intel ? T.amber : (app.arch == .appleSilicon ? T.green : T.blue))
-                badgePill(app.source.rawValue, tint: T.text2)
-                if let cask = app.brewCask {
-                    Button {
-                        let cmd = "brew uninstall --cask \(cask)"
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(cmd, forType: .string)
-                        showToast("已复制：\(cmd)")
-                    } label: {
-                        Label("复制 Brew 命令", systemImage: "doc.on.doc")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(T.accent)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(T.accent.opacity(0.10), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("复制 brew uninstall --cask \(cask)")
-                }
+                badgePill(app.softwareSourceTitle, tint: T.text2)
+                if inv.softwareRunningPaths.contains(app.id) { badgePill("运行中", tint: T.green) }
             }
 
             VStack(alignment: .leading, spacing: 7) {
                 metaRow("最后使用", relativeDate(app.lastUsed))
                 metaRow("标识符", app.bundleID.isEmpty ? "未知" : app.bundleID)
+                metaRow("应用位置", app.path.path)
+                if let origin = app.downloadOrigin { metaRow("下载线索", origin) }
+                if app.possibleBrewInstall == true { metaRow("安装线索", "存在名称相近的 Homebrew 记录") }
             }
+
+            softwareCopyDetails(app)
 
             // Storage breakdown bar
             if app.leftoverSize > 0 {
@@ -379,7 +385,7 @@ extension ContentView {
                                 .font(.system(size: 9.5)).foregroundStyle(T.text3)
                         }
                     }
-                    if linkedAgents.contains(where: { $0.canToggle }) {
+                    if !softwareAgentsToRemove(app).isEmpty {
                         Toggle("卸载时停用并移除用户启动项", isOn: $ui.deleteWithLaunchItems)
                             .toggleStyle(.checkbox).controlSize(.mini)
                             .font(.system(size: 11)).foregroundStyle(T.text2)
@@ -411,21 +417,18 @@ extension ContentView {
             }
 
             Button {
-                ui.pending = app
-                ui.confirmDelete = true
+                requestAppRemoval([app])
             } label: {
-                Label("移到废纸篓", systemImage: "trash")
+                Label(ui.checkingSoftwareRemoval ? "检查中…" : "查看卸载方式", systemImage: "trash")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(GhostButtonStyle(destructive: true))
-            .disabled(app.isSystem)
+            .buttonStyle(GhostButtonStyle())
+            .disabled(ui.checkingSoftwareRemoval)
 
             if !inv.fullDiskAccess {
                 fdaBanner(dismissable: false)
             }
 
-            Text("操作会先把文件放进废纸篓，可随时恢复。")
-                .font(.system(size: 10.5)).foregroundStyle(T.text3)
         }
     }
 

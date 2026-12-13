@@ -64,7 +64,7 @@ extension ContentView {
 
     private var largeFilesHeader: some View {
         HStack(spacing: 9) {
-            Text("大文件雷达").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("大文件").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
             Text("扫描下载 / 桌面 / 影片 / 文稿中 ≥ 100 MB 的单文件")
                 .font(.system(size: 11)).foregroundStyle(T.text3)
             Spacer()
@@ -212,14 +212,7 @@ extension ContentView {
             Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
             Divider()
             Button("移到废纸篓") {
-                let res = Trash.moveToTrash([item.url])
-                if res.ok > 0 {
-                    inv.recordCleanup(title: "清理大文件「\(item.name)」", itemCount: 1, bytes: item.size)
-                }
-                showToast(res.failed == 0 ? "已移到废纸篓：\(item.name)（\(humanSize(item.size))）" : "移入废纸篓失败",
-                          showTrashButton: res.ok > 0, isWarning: res.failed > 0)
-                if ui.selectedLargeFileID == item.id { ui.selectedLargeFileID = nil }
-                inv.scanLargeFiles()
+                previewLargeFilesCleanup([item])
             }
         }
         .help(item.url.path)
@@ -232,7 +225,7 @@ extension ContentView {
             Spacer()
             Button("取消勾选") { for i in inv.largeFiles.indices { inv.largeFiles[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { ui.confirmLargeFiles = true }
+            Button("移到废纸篓") { previewLargeFilesCleanup(inv.largeFiles.filter(\.checked)) }
                 .buttonStyle(GhostButtonStyle(destructive: true))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

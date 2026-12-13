@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import AppKit
 import CoreServices
@@ -77,7 +78,11 @@ struct PortItem: Identifiable, Hashable {
     let bindAddress: String
     let isLocalOnly: Bool
 
+    var birth: UInt64?
+    var rss: Int64?
+
     var serviceHint: String? {
+        if let service { return (namedService == nil ? "可能是 " : "") + service.rawValue }
         switch port {
         case 80, 8080, 8000, 8008: return "HTTP 服务"
         case 443, 8443:            return "HTTPS 服务"
@@ -99,7 +104,179 @@ struct PortItem: Identifiable, Hashable {
     }
 
     var isWebLike: Bool {
-        [80, 443, 3000, 3001, 4200, 5000, 5001, 5173, 5174, 7860, 8000, 8008, 8080, 8443, 8501, 8888, 8889, 11434].contains(port)
+        service != nil || [80, 443, 3000, 3001, 4200, 5000, 5001, 5173, 5174, 7860, 8000, 8008, 8080, 8443, 8501, 8888, 8889, 11434].contains(port)
+    }
+}
+
+enum ProjectArtifactKind: String, CaseIterable, Identifiable {
+    case nodeModules = "Node 依赖"
+    case pythonVenv = "Python 环境"
+    case rustTarget = "Rust / Java 构建"
+    case swiftBuild = "Swift 构建"
+    case webCache = "前端构建缓存"
+    case pods = "CocoaPods"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .nodeModules: return "shippingbox.and.arrow.backward.fill"
+        case .pythonVenv:  return "terminal.fill"
+        case .rustTarget:  return "hammer.fill"
+        case .swiftBuild:  return "swift"
+        case .webCache:    return "globe"
+        case .pods:        return "cube.box.fill"
+        }
+    }
+
+    var tint: UInt32 {
+        switch self {
+        case .nodeModules: return 0x16A34A
+        case .pythonVenv:  return 0x2563EB
+        case .rustTarget:  return 0xEA580C
+        case .swiftBuild:  return 0xF97316
+        case .webCache:    return 0x0D9488
+        case .pods:        return 0xDC2626
+        }
+    }
+
+    var rebuildHint: String {
+        switch self {
+        case .nodeModules: return "使用项目原有的包管理器重新安装依赖。"
+        case .pythonVenv:  return "清理后运行 uv sync 或 pip install -r requirements.txt 即可重建虚拟环境。"
+        case .rustTarget:  return "编译中间产物，下次运行 cargo build / mvn package 会自动重新编译。"
+        case .swiftBuild:  return "SwiftPM 编译缓存，下次构建时重新生成。"
+        case .webCache:    return "Next.js、Nuxt 或 Turborepo 的缓存，由对应工具重新生成。"
+        case .pods:        return "清理后运行 pod install 即可重新拉取依赖。"
+        }
+    }
+
+    static func detect(at artifact: URL, in project: URL) -> Self? {
+        func hasFile(_ name: String, in directory: URL? = nil) -> Bool {
+            let url = (directory ?? project).appendingPathComponent(name)
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return values?.isRegularFile == true && values?.isSymbolicLink == false
+        }
+
+        func hasPackage(_ name: String) -> Bool {
+            guard hasFile("package.json"),
+                  let data = try? Data(contentsOf: project.appendingPathComponent("package.json")),
+                  let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            return ["dependencies", "devDependencies", "optionalDependencies"].contains {
+                (manifest[$0] as? [String: Any])?[name] != nil
+            }
+        }
+
+        switch artifact.lastPathComponent {
+        case "node_modules" where hasFile("package.json"): return .nodeModules
+        case ".venv", "venv":
+            guard hasFile("pyvenv.cfg", in: artifact),
+                  ["pyproject.toml", "requirements.txt", "Pipfile"].contains(where: { hasFile($0) }) else { return nil }
+            return .pythonVenv
+        case "target" where hasFile("Cargo.toml") || hasFile("pom.xml"): return .rustTarget
+        case ".build" where hasFile("Package.swift"): return .swiftBuild
+        case ".next" where hasPackage("next"): return .webCache
+        case ".nuxt" where hasPackage("nuxt"): return .webCache
+        case ".turbo" where hasFile("turbo.json") || hasPackage("turbo"): return .webCache
+        case "Pods" where hasFile("Podfile"): return .pods
+        default: return nil
+        }
+    }
+}
+
+struct ProjectDirectoryIdentity: Hashable {
+    let device: dev_t
+    let inode: ino_t
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+struct ProjectArtifactItem: Identifiable, Hashable {
+    var id: String { artifactURL.path }
+    let projectName: String
+    let projectURL: URL
+    let artifactName: String
+    let artifactURL: URL
+    let kind: ProjectArtifactKind
+    let directoryIdentity: ProjectDirectoryIdentity
+    let size: Int64
+    let lastActive: Date?
+    var checked: Bool = false
+
+    var inactiveDays: Int {
+        guard let d = lastActive else { return 999 }
+        return max(0, Calendar.current.dateComponents([.day], from: d, to: Date()).day ?? 0)
+    }
+
+    var isStale: Bool { lastActive != nil && inactiveDays >= 30 }
+}
+
+enum AIModelProvider: String, CaseIterable, Identifiable {
+    case hfModel = "HF 模型"
+    case hfDataset = "HF 数据集"
+    case ollama = "Ollama"
+    case lmStudio = "LM Studio"
+    case custom = "自定义"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .hfModel:   return "brain.head.profile"
+        case .hfDataset: return "tablecells.fill"
+        case .ollama:    return "sparkles"
+        case .custom: return "folder.fill"
+        case .lmStudio:  return "cpu.fill"
+        }
+    }
+
+    var tint: UInt32 {
+        switch self {
+        case .hfModel:   return 0xD97706
+        case .hfDataset: return 0x0D9488
+        case .ollama:    return 0x2563EB
+        case .custom: return 0x34775E
+        case .lmStudio:  return 0x9333EA
+        }
+    }
+}
+
+struct LocalModelItem: Identifiable, Hashable {
+    var id: String { url.path }
+    let displayName: String
+    let provider: AIModelProvider
+    let url: URL
+    let size: Int64
+    let modified: Date?
+    let ollamaTag: String?
+    var hasRelatedModel: Bool = false
+    var checked: Bool = false
+    var estimatedRemovalBytes: Int64? = nil
+
+    var scanIssue: String?
+    var sharedBytes: Int64?
+    var sharedWeights = false
+    var manifestDigest: String?
+    var weightFiles: [URL] = []
+    var sizeLabel: String {
+        if scanIssue != nil && size == 0 { return "未知" }
+        let value = size > 0 && size < 1_000_000 ? "<1 MB" : humanSize(size)
+        return scanIssue == nil ? value : "≥" + value
+    }
+    var canTrashDirectly: Bool { provider != .ollama && provider != .custom }
+
+    var ollamaRemovalCommand: String? {
+        guard let ollamaTag, !ollamaTag.hasPrefix("-"),
+              ollamaTag.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                      || [45, 46, 47, 58, 95].contains($0)
+              }) else { return nil }
+        return "ollama rm \(ollamaTag)"
     }
 }
 
@@ -149,6 +326,8 @@ enum InstallSource: String, Codable, Hashable {
     case appStore = "App Store"
     case homebrew = "Homebrew"
     case manual = "手动安装"
+
+    var title: String { self == .manual ? "来源未知" : rawValue }
 }
 
 struct Leftover: Identifiable, Hashable, Codable {
@@ -180,11 +359,24 @@ struct AppInfo: Identifiable, Hashable, Codable {
     var source: InstallSource = .manual
     var brewCask: String? = nil
     var leftovers: [Leftover] = []
+    var softwareIdentity: SoftwarePathIdentity? = nil
+    var downloadOrigin: String? = nil
+    var brewInstallation: BrewCaskEvidence? = nil
+    var possibleBrewInstall: Bool? = nil
 
     var leftoverSize: Int64 { leftovers.reduce(0) { $0 + $1.size } }
     var cacheLeftovers: [Leftover] { leftovers.filter { $0.isCache && !$0.restricted && $0.size > 0 } }
     var cacheSize: Int64 { cacheLeftovers.reduce(0) { $0 + $1.size } }
     var dataLeftoverSize: Int64 { max(0, leftoverSize - cacheSize) }
+    var softwareNames: [String] { [name, path.deletingPathExtension().lastPathComponent] }
+    var softwareGroupID: String? { bundleID.isEmpty ? nil : bundleID.lowercased() }
+    var softwareSourceTitle: String {
+        source == .homebrew && brewInstallation == nil ? "来源待核对" : source.title
+    }
+    var isCurrentSoftwareCopy: Bool {
+        guard let softwareIdentity else { return false }
+        return SoftwarePathIdentity(path, directory: true) == softwareIdentity
+    }
 }
 
 enum LeftoverKind: String, CaseIterable, Identifiable {
@@ -279,6 +471,12 @@ final class Inventory: ObservableObject {
     @Published var scanningOrphans = false
     @Published var orphanStatus = ""
     @Published var launchItems: [LaunchItem] = []
+    @Published private(set) var softwareDownloads: [SoftwareDownload] = []
+    @Published private(set) var softwareCoverage: ScanCoverage?
+    @Published private(set) var softwareExtraRoots = UserDefaults.standard.stringArray(forKey: "softwareExtraRoots") ?? []
+    @Published private(set) var softwareRunningPaths: Set<String> = []
+    private var softwareDiscoveryEnabled = false
+    private var softwareRescanPending = false
     @Published var scanningLaunch = false
     @Published var scannedApps = 0
     @Published var totalApps = 0
@@ -297,7 +495,32 @@ final class Inventory: ObservableObject {
     @Published var scanningLargeFiles = false
     @Published var ports: [PortItem] = []
     @Published var scanningPorts = false
+    @Published var projectArtifacts: [ProjectArtifactItem] = []
+    @Published var scanningProjects = false
+    private var pendingProjectRefresh = false
+    @Published private(set) var projectScanRoot: URL?
+    @Published var localModels: [LocalModelItem] = []
+    @Published private(set) var ollamaModelBytes: Int64 = 0
+    @Published var scanningModels = false
     @Published var sizeBaseline: SizeBaseline? = SizeBaselineStore.load()
+    @Published private(set) var spaceHistory = SpaceHistoryStore.load()
+    @Published private(set) var spaceCoverage: [SpaceSource: ScanCoverage] = [:]
+    private let spaceScanQueue = DispatchQueue(label: "com.gavince.applens.space-scans", qos: .utility)
+
+    func scanSpaceSources() {
+        scanDevCaches()
+        scanProjectArtifacts()
+        scanLocalModels()
+    }
+
+    private func recordSpaceScan(_ source: SpaceSource, coverage: ScanCoverage, items: [SpaceScanItem]) {
+        spaceCoverage[source] = coverage
+        guard !coverage.scanned.isEmpty || !coverage.missing.isEmpty else { return }
+        let scan = SpaceScan(source: source, date: Date(), coverage: coverage, items: items)
+        SpaceHistoryStore.append(scan) { [weak self] history in
+            self?.spaceHistory = history
+        }
+    }
 
     var growingApps: [AppGrowthItem] {
         guard let base = sizeBaseline else { return [] }
@@ -361,7 +584,7 @@ final class Inventory: ObservableObject {
         guard !scanningPorts else { return }
         scanningPorts = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = Inventory.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
+            let out = Inventory.run("/usr/sbin/lsof", ["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"])
             var seen = Set<String>()
             var items: [PortItem] = []
             for line in out.split(separator: "\n").dropFirst() {
@@ -375,12 +598,14 @@ final class Inventory: ObservableObject {
                 let portStr = String(nameToken[nameToken.index(after: colonIdx)...])
                 guard let port = Int(portStr) else { continue }
                 let addr = String(nameToken[..<colonIdx])
-                let localOnly = addr == "127.0.0.1" || addr == "[::1]" || addr == "localhost"
+                let localOnly = addr.hasPrefix("127.") || addr == "[::1]" || addr == "localhost"
                 let key = "\(pid)-\(port)-\(addr)"
                 guard !seen.contains(key) else { continue }
                 seen.insert(key)
+                let reading = ProcessReading.read(pid: pid)
                 items.append(PortItem(port: port, pid: pid, processName: proc,
-                                      user: user, bindAddress: addr, isLocalOnly: localOnly))
+                                      user: user, bindAddress: addr, isLocalOnly: localOnly,
+                                      birth: reading?.identity.birthKey, rss: reading?.residentBytes))
             }
             items.sort {
                 if $0.port != $1.port { return $0.port < $1.port }
@@ -393,7 +618,397 @@ final class Inventory: ObservableObject {
         }
     }
 
+    // MARK: - Project Artifacts Scanner (node_modules / .venv / target / .build)
+
+    func scanProjectArtifacts(customRoot: URL? = nil, useDefaultRoots: Bool = false,
+                              minBytes: Int64 = 10 * 1024 * 1024) {
+        guard !scanningProjects else { pendingProjectRefresh = true; return }
+        scanningProjects = true
+        if useDefaultRoots { projectScanRoot = nil }
+        if let customRoot { projectScanRoot = customRoot.resolvingSymlinksInPath().standardizedFileURL }
+        let requestedRoots = projectScanRoot.map { [$0] } ?? ProjectIndex.roots(
+            home: FileManager.default.homeDirectoryForCurrentUser,
+            extra: UserDefaults.standard.stringArray(forKey: "developmentRoots") ?? [])
+        let roots = requestedRoots.map(ScanCoverage.canonical)
+        let hasCustomRoot = projectScanRoot != nil
+        spaceScanQueue.async {
+            var candidates: [(URL, URL, ProjectArtifactKind, ProjectDirectoryIdentity)] = []
+            var visited: [String:Int] = [:]
+            var candidatesSeen = Set<String>()
+            var coverage = ScanCoverage(roots)
+
+            func walkProjectDir(_ dir: URL, depth: Int) {
+                guard depth <= 4, depth < visited[dir.path, default: Int.max] else { return }
+                visited[dir.path] = depth
+                guard let kids = coverage.contents(dir, keys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                   expected: hasCustomRoot || depth > 0) else { return }
+                for k in kids {
+                    let name = k.lastPathComponent
+                    guard name != "Library" else { continue }
+                    guard let values = try? k.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+                        coverage.unreadable.insert(k.path)
+                        continue
+                    }
+                    guard values.isDirectory == true, values.isSymbolicLink == false else { continue }
+
+                    if let kind = ProjectArtifactKind.detect(at: k, in: dir),
+                       let identity = ProjectDirectoryIdentity(k) {
+                        if candidatesSeen.insert(k.path).inserted { candidates.append((dir, k, kind, identity)) }
+                    } else if !["node_modules", "venv", "Pods", "target"].contains(name),
+                              !name.hasPrefix("."), !name.hasSuffix(".app") {
+                        walkProjectDir(k, depth: depth + 1)
+                    }
+                }
+            }
+
+            for root in roots { walkProjectDir(root, depth: 0) }
+
+            let lock = NSLock()
+            var found: [ProjectArtifactItem] = []
+            var measured: [SpaceScanItem] = []
+            var unreadable: Set<String> = []
+            let group = DispatchGroup()
+            let sem = DispatchSemaphore(value: 4)
+
+            for (projURL, artURL, kind, identity) in candidates {
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    sem.wait()
+                    let scan = Inventory.measureDirectory(artURL)
+                    let sz = scan.bytes
+                    let lastActive = Inventory.projectLastActiveDate(projURL)
+                    sem.signal()
+                    lock.lock()
+                    measured.append(SpaceScanItem(path: artURL.path,
+                                                  name: projURL.lastPathComponent + "/" + artURL.lastPathComponent,
+                                                  bytes: sz))
+                    unreadable.formUnion(scan.unreadable)
+                    if sz >= minBytes {
+                        let item = ProjectArtifactItem(
+                            projectName: projURL.lastPathComponent,
+                            projectURL: projURL,
+                            artifactName: artURL.lastPathComponent,
+                            artifactURL: artURL,
+                            kind: kind,
+                            directoryIdentity: identity,
+                            size: sz,
+                            lastActive: lastActive
+                        )
+                        found.append(item)
+                    }
+                    lock.unlock()
+                    group.leave()
+                }
+            }
+            group.wait()
+            found.sort { $0.size > $1.size }
+            coverage.unreadable.formUnion(unreadable)
+            DispatchQueue.main.async {
+                self.projectArtifacts = found
+                self.recordSpaceScan(.projects, coverage: coverage, items: measured)
+                self.scanningProjects = false
+                if self.pendingProjectRefresh {
+                    self.pendingProjectRefresh = false
+                    self.scanProjectArtifacts()
+                }
+            }
+        }
+    }
+
+    static func trashProjectArtifacts(_ items: [ProjectArtifactItem]) -> Trash.Result {
+        let processes = items.contains { $0.kind == .pythonVenv } ? DevelopmentScanner.processPaths() : []
+        let byPath = items.reduce(into: [String: ProjectArtifactItem]()) {
+            $0[$1.artifactURL.standardizedFileURL.path] = $1
+        }
+        return Trash.moveToTrash(items.map { ($0.artifactURL, $0.size) }) { url in
+            guard let item = byPath[url.path],
+                  url.resolvingSymlinksInPath().standardizedFileURL.path == url.path,
+                  ProjectDirectoryIdentity(url) == item.directoryIdentity else { return false }
+            if item.kind == .pythonVenv && (processes.isEmpty || processes.contains { $0.1.hasPrefix(url.path + "/") }) {
+                return false
+            }
+            return ProjectArtifactKind.detect(at: url, in: url.deletingLastPathComponent()) == item.kind
+        }
+    }
+
+    private static func projectLastActiveDate(_ projURL: URL) -> Date? {
+        let fm = FileManager.default
+        var latest: Date? = nil
+        let probes = [".git/index", ".git/HEAD", "package.json", "pyproject.toml",
+                      "Cargo.toml", "Package.swift", "README.md", "Sources", "src"]
+        for rel in probes {
+            let u = projURL.appendingPathComponent(rel)
+            if let d = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate]) as? Date {
+                if latest == nil || d > latest! { latest = d }
+            }
+        }
+        if latest == nil, let entries = try? fm.contentsOfDirectory(
+            at: projURL, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            let skip: Set<String> = ["node_modules", ".venv", "venv", "target", ".build", ".next", ".turbo", "Pods"]
+            for e in entries where !skip.contains(e.lastPathComponent) {
+                if let d = try? e.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                    if latest == nil || d > latest! { latest = d }
+                }
+            }
+        }
+        return latest
+    }
+
+    // MARK: - Local AI Models & Datasets Hub Scanner
+
+    static func readOllamaModels(at root: URL) -> (items: [LocalModelItem], bytes: Int64, unreadable: Set<String>) {
+        let manifests = ScanCoverage.canonical(root.appendingPathComponent("manifests", isDirectory: true))
+        let blobRoot = root.appendingPathComponent("blobs", isDirectory: true)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        var unreadable: Set<String> = []
+        do {
+            _ = try FileManager.default.contentsOfDirectory(atPath: manifests.path)
+        } catch {
+            return ([], 0, ScanCoverage.isMissing(error as NSError) ? [] : [manifests.path])
+        }
+        guard let enumerator = FileManager.default.enumerator(
+            at: manifests, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
+            errorHandler: { url, _ in unreadable.insert(url.path); return true }
+        ) else { return ([], 0, [manifests.path]) }
+
+        var manifestsByTag: [(item: LocalModelItem, digests: Set<String>)] = []
+        var blobSizes: [String: Int64] = [:]
+        var references: [String: Int] = [:]
+        var failures: [String:String] = [:]
+        var weights: Set<String> = []
+        var incompleteIndex = false
+
+        for case let url as URL in enumerator {
+            let components = Array(url.pathComponents.dropFirst(manifests.pathComponents.count))
+            guard components.count == 4 else { continue }
+            guard let values = try? url.resourceValues(forKeys: keys) else {
+                unreadable.insert(url.path)
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
+            guard let data = try? Data(contentsOf: url),
+                  let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                unreadable.insert(url.path)
+                continue
+            }
+            let layers = manifest["layers"] as? [[String: Any]] ?? []
+            let config = manifest["config"] as? [String: Any] ?? [:]
+            let valid = ([config] + layers).compactMap { $0["digest"] as? String }.filter { digest in
+                let hash = digest.dropFirst("sha256:".count)
+                return digest.hasPrefix("sha256:") && hash.utf8.count == 64
+                    && hash.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
+            let digests = Set(valid)
+            let invalid = valid.count != layers.count + 1 || layers.isEmpty
+            if invalid { unreadable.insert(url.path); incompleteIndex = true }
+            for layer in layers where layer["mediaType"] as? String == "application/vnd.ollama.image.model" {
+                if let digest = layer["digest"] as? String { weights.insert(digest) }
+            }
+            var bytes: Int64 = 0
+            for digest in digests {
+                references[digest, default: 0] += 1
+                if blobSizes[digest] == nil {
+                    let blob = blobRoot.appendingPathComponent(digest.replacingOccurrences(of: ":", with: "-"))
+                    var info = stat()
+                    let status = lstat(blob.path, &info)
+                    let code = errno
+                    if status == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 {
+                        blobSizes[digest] = Int64(info.st_blocks) * 512
+                    } else {
+                        if status == 0 { failures[digest] = info.st_size == 0 ? "空文件" : "文件类型异常" }
+                        else if code == ENOENT {
+                            failures[digest] = FileManager.default.fileExists(atPath:blob.path + "-partial") ? "下载未完成" : "缺失"
+                        } else { failures[digest] = code == EACCES || code == EPERM ? "无读取权限" : "无法读取" }
+                        blobSizes[digest] = 0
+                        unreadable.insert(blob.path)
+                    }
+                }
+                bytes += blobSizes[digest] ?? 0
+            }
+
+            let registry = components[0]
+            let namespace = components[1]
+            let model = components[2]
+            let version = components[3]
+            let name: String
+            if registry != "registry.ollama.ai" {
+                name = "\(registry)/\(namespace)/\(model)"
+            } else if namespace != "library" {
+                name = "\(namespace)/\(model)"
+            } else {
+                name = model
+            }
+            let tag = "\(name):\(version)"
+            var item = LocalModelItem(displayName: tag, provider: .ollama, url: url, size: bytes,
+                                      modified: values.contentModificationDate, ollamaTag: tag)
+            item.weightFiles = digests.intersection(weights).map {
+                blobRoot.appendingPathComponent($0.replacingOccurrences(of:":",with:"-"))
+            }
+            item.manifestDigest = SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+            if invalid { item.scanIssue = "清单不完整" }
+            else if let failed = digests.sorted().first(where: { failures[$0] != nil && weights.contains($0) }) ?? digests.sorted().first(where: { failures[$0] != nil }) {
+                let reason = failures[failed] ?? "未知"
+                item.scanIssue = reason == "缺失" ? (weights.contains(failed) ? "权重缺失" : "分片缺失") : reason
+            }
+            manifestsByTag.append((item, digests))
+        }
+
+        let completeIndex = !incompleteIndex && !unreadable.contains { !$0.hasPrefix(blobRoot.path + "/") }
+        let items = manifestsByTag.map { entry in
+            var item = entry.item
+            if completeIndex && item.scanIssue == nil {
+                item.sharedWeights = entry.digests.contains { weights.contains($0) && references[$0,default:0] > 1 }
+                item.estimatedRemovalBytes = entry.digests.reduce(0) { sum, digest in
+                    sum + (references[digest] == 1 ? (blobSizes[digest] ?? 0) : 0)
+                }
+            }
+            if let exclusive = item.estimatedRemovalBytes { item.sharedBytes = item.size - exclusive }
+            return item
+        }
+        return (items, blobSizes.values.reduce(0, +), unreadable)
+    }
+
+    var localModelStorageBytes: Int64 {
+        localModels.filter { $0.provider != .ollama }.reduce(ollamaModelBytes) { $0 + $1.size }
+    }
+
+    var customModelRoots: [String: String] {
+        UserDefaults.standard.dictionary(forKey: "modelStorageRoots") as? [String: String] ?? [:]
+    }
+
+    var isUsingConfiguredOllamaRoot: Bool {
+        guard let path = customModelRoots[ModelLibrary.ollama.rawValue] else { return true }
+        let selected = ScanCoverage.canonical(URL(fileURLWithPath: path))
+        return ModelLibrary.ollama.roots(override: nil, environment: ProcessInfo.processInfo.environment,
+                                       home: NSHomeDirectory()).map(ScanCoverage.canonical).contains(selected)
+    }
+
+    func setModelRoot(_ root: URL?, for library: ModelLibrary) {
+        guard !scanningModels else { return }
+        var custom = customModelRoots
+        custom[library.rawValue] = root?.standardizedFileURL.path
+        UserDefaults.standard.set(custom, forKey: "modelStorageRoots")
+        scanLocalModels()
+    }
+
+    func scanLocalModels() {
+        guard !scanningModels else { return }
+        scanningModels = true
+        let overrides = customModelRoots
+        let environment = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let roots = ModelLibrary.allCases.map { library in
+            let configured = overrides[library.rawValue]
+            return (library, library.roots(override: configured, environment: environment, home: home)
+                .map(ScanCoverage.canonical), configured != nil)
+        }
+        spaceScanQueue.async {
+            var rawItems: [LocalModelItem] = []
+            var measured: [SpaceScanItem] = []
+            var coverage = ScanCoverage(roots.flatMap { $0.1 })
+            var ollamaBytes: Int64 = 0
+            var seen = Set<String>()
+
+            func addRepository(_ repo: URL, name: String, provider: AIModelProvider, minBytes: Int64) {
+                guard seen.insert(repo.path).inserted else { return }
+                let scan = Inventory.measureDirectory(repo)
+                coverage.unreadable.formUnion(scan.unreadable)
+                measured.append(SpaceScanItem(path: repo.path, name: name, bytes: scan.bytes))
+                guard scan.bytes >= minBytes else { return }
+                let mod = try? repo.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                rawItems.append(LocalModelItem(displayName: name, provider: provider, url: repo,
+                                              size: scan.bytes, modified: mod, ollamaTag: nil, scanIssue: scan.unreadable.isEmpty ? nil : "部分不可读"))
+            }
+
+            for (library, folders, custom) in roots {
+                for root in Set(folders) {
+                    let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+                    guard let children = coverage.contents(root, keys: keys, options: [.skipsHiddenFiles],
+                                                           expected: custom) else { continue }
+                    switch library {
+                    case .custom:
+                        let excluded = roots.filter { $0.0 != .custom }.flatMap { $0.1 }
+                        for (dir,bytes) in ModelLibrary.weightFolders(root:root,excluding:excluded,coverage:&coverage) {
+                            guard seen.insert(dir.path).inserted else { continue }
+                            let name = dir == root ? dir.lastPathComponent : String(dir.path.dropFirst(root.path.count + 1))
+                            let mod = try? dir.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+                            rawItems.append(LocalModelItem(displayName:name,provider:.custom,url:dir,size:bytes,modified:mod,ollamaTag:nil))
+                            measured.append(SpaceScanItem(path:dir.path,name:name,bytes:bytes))
+                        }
+                    case .huggingFace:
+                        for repo in children where ModelLibrary.isDirectory(repo) {
+                            let components = repo.lastPathComponent.components(separatedBy: "--")
+                            guard let prefix = components.first, components.count > 1,
+                                  ["models", "datasets"].contains(prefix) else { continue }
+                            addRepository(repo, name: components.dropFirst().joined(separator: "/"),
+                                          provider: prefix == "models" ? .hfModel : .hfDataset, minBytes: 1024 * 1024)
+                        }
+                    case .ollama:
+                        let ollama = Inventory.readOllamaModels(at: root)
+                        coverage.unreadable.formUnion(ollama.unreadable)
+                        ollamaBytes += ollama.bytes
+                        rawItems.append(contentsOf: ollama.items)
+                        measured.append(SpaceScanItem(path: root.path, name: "Ollama · 共享权重", bytes: ollama.bytes))
+                    case .lmStudio:
+                        for publisher in children where ModelLibrary.isDirectory(publisher) {
+                            guard let repos = coverage.contents(publisher, keys: keys,
+                                                               options: [.skipsHiddenFiles], expected: true) else { continue }
+                            for repo in repos where ModelLibrary.isDirectory(repo) {
+                                guard ModelLibrary.containsWeights(at: repo, coverage: &coverage) else { continue }
+                                addRepository(repo, name: "\(publisher.lastPathComponent)/\(repo.lastPathComponent)",
+                                              provider: .lmStudio, minBytes: 5 * 1024 * 1024)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Group related models by name for review.
+            func familyStem(_ s: String) -> String {
+                let base = s.split(separator: "/").last.map(String.init) ?? s
+                let noTag = base.split(separator: ":").first.map(String.init) ?? base
+                return Inventory.normalizeName(noTag)
+                    .replacingOccurrences(of: "gguf", with: "")
+                    .replacingOccurrences(of: "instruct", with: "")
+                    .replacingOccurrences(of: "4bit", with: "")
+                    .replacingOccurrences(of: "8bit", with: "")
+            }
+            var stemCounts: [String: Int] = [:]
+            for item in rawItems where item.provider != .hfDataset {
+                let stem = familyStem(item.displayName)
+                if stem.count >= 4 { stemCounts[stem, default: 0] += 1 }
+            }
+            for i in rawItems.indices where rawItems[i].provider != .hfDataset {
+                let stem = familyStem(rawItems[i].displayName)
+                if (stemCounts[stem] ?? 0) >= 2 {
+                    rawItems[i].hasRelatedModel = true
+                }
+            }
+
+            rawItems.sort { $0.size > $1.size }
+            DispatchQueue.main.async {
+                self.ollamaModelBytes = ollamaBytes
+                self.localModels = rawItems
+                self.recordSpaceScan(.models, coverage: coverage, items: measured)
+                self.scanningModels = false
+            }
+        }
+    }
+
+    @Published var hardware = MacHardware()
+    @Published var scanningHardware = false
+
     func loadMacProfile() {
+        if !scanningHardware {
+            scanningHardware = true
+            DispatchQueue.global(qos:.utility).async {
+                let result = MacHardware.read()
+                DispatchQueue.main.async {
+                    self.hardware = result
+                    self.scanningHardware = false
+                }
+            }
+        }
         guard !loadingMacProfile else { return }
         loadingMacProfile = true
         DispatchQueue.global(qos: .userInitiated).async {
@@ -410,11 +1025,28 @@ final class Inventory: ObservableObject {
     var totalDevCacheSize: Int64 { devCaches.filter { $0.safeToTrash }.reduce(0) { $0 + $1.size } }
     var intelApps: [AppInfo] { apps.filter { $0.arch == .intel } }
 
-    func recordCleanup(title: String, itemCount: Int, bytes: Int64) {
-        CleanupHistoryStore.record(title: title, itemCount: itemCount, bytes: bytes)
+    @discardableResult
+    func recordCleanup(title: String, result: Trash.Result) -> UUID? {
+        guard result.ok > 0 else { return nil }
+        let id = CleanupHistoryStore.record(title: title, itemCount: result.ok, bytes: result.bytes,
+                                            entries: result.entries, volumeSpace: result.volumeSpace)
         cleanupRecords = CleanupHistoryStore.loadRecords()
         totalReclaimedBytes = CleanupHistoryStore.totalReclaimedBytes()
         disk = DiskSpace.current()
+        return result.entries.isEmpty ? nil : id
+    }
+
+    func restoreCleanup(recordID: UUID) -> (ok: Int, failed: Int) {
+        guard let rec = CleanupHistoryStore.loadRecords().first(where: { $0.id == recordID && $0.restored != true }),
+              let entries = rec.entries, !entries.isEmpty else { return (0, 0) }
+        let res = Trash.restore(entries)
+        if !res.restored.isEmpty {
+            CleanupHistoryStore.recordRestore(id: recordID, result: res)
+            cleanupRecords = CleanupHistoryStore.loadRecords()
+            totalReclaimedBytes = CleanupHistoryStore.totalReclaimedBytes()
+            disk = DiskSpace.current()
+        }
+        return (res.restored.count, res.failed)
     }
 
     func clearCleanupHistory() {
@@ -440,40 +1072,53 @@ final class Inventory: ObservableObject {
             ("HuggingFace 模型缓存", home + "/.cache/huggingface", "本地缓存的 AI 模型权重，体积通常较大；删除后需重新下载。", true),
             ("Docker 虚拟磁盘", home + "/Library/Containers/com.docker.docker/Data/vms", "包含容器镜像与数据卷，建议在 Docker Desktop 内使用 prune 清理。", false)
         ]
-        DispatchQueue.global(qos: .utility).async {
-            let existing = targets.filter { FileManager.default.fileExists(atPath: $0.1) }
+        spaceScanQueue.async {
+            let identified = targets.map {
+                ($0.0, URL(fileURLWithPath: $0.1).standardizedFileURL, $0.2, $0.3)
+            }
+            var coverage = ScanCoverage(identified.map { $0.1 })
+            let existing = identified.filter { target in
+                if (try? target.1.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    coverage.unreadable.insert(target.1.path)
+                    return false
+                }
+                return coverage.contents(target.1) != nil
+            }
             let lock = NSLock()
             var found: [DevCacheItem] = []
+            var measured: [SpaceScanItem] = []
+            var unreadable: Set<String> = []
             let group = DispatchGroup()
             let sem = DispatchSemaphore(value: 4)
-            for (name, path, note, safe) in existing {
+            for (name, url, note, safe) in existing {
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
                     sem.wait()
-                    let url = URL(fileURLWithPath: path)
-                    let sz = Inventory.directorySize(url)
+                    let scan = Inventory.measureDirectory(url)
+                    let sz = scan.bytes
                     sem.signal()
+                    lock.lock()
+                    measured.append(SpaceScanItem(path: url.path, name: name, bytes: sz))
+                    unreadable.formUnion(scan.unreadable)
                     if sz >= 20 * 1024 * 1024 {
-                        lock.lock()
                         found.append(DevCacheItem(name: name, url: url, size: sz, note: note, safeToTrash: safe))
-                        lock.unlock()
                     }
+                    lock.unlock()
                     group.leave()
                 }
             }
             group.wait()
             found.sort { $0.size > $1.size }
+            coverage.unreadable.formUnion(unreadable)
             DispatchQueue.main.async {
                 self.devCaches = found
+                self.recordSpaceScan(.caches, coverage: coverage, items: measured)
                 self.scanningDevCaches = false
             }
         }
     }
 
     private var ticker: Timer?
-    private static let sizeLock = NSLock()
-    private static var sizeCache: [String: Int64] = [:]
-
     static let libraryDirs = ["Application Support", "Caches", "Containers", "Group Containers",
                               "Preferences", "Saved Application State", "Application Scripts",
                               "HTTPStorages", "WebKit", "Logs"]
@@ -532,36 +1177,90 @@ final class Inventory: ObservableObject {
     }
 
     func launchItems(for app: AppInfo) -> [LaunchItem] {
-        let pathPrefix = app.path.path
-        let bidNorm = Inventory.normalizeName(app.bundleID)
-        return launchItems.filter { item in
-            if !item.program.isEmpty && item.program.contains(pathPrefix) { return true }
-            if bidNorm.count >= 6 {
-                let labelNorm = Inventory.normalizeName(item.label)
-                if labelNorm.contains(bidNorm) { return true }
-            }
-            return false
+        launchItems.filter { Self.launchMatches($0, app: app) }
+    }
+
+    static func launchMatches(_ item: LaunchItem, app: AppInfo) -> Bool {
+        if launchPathMatches(item, app: app) { return true }
+        guard let id = app.softwareGroupID, id.count >= 6 else { return false }
+        let label = item.label.lowercased()
+        return label == id || label.hasPrefix(id + ".")
+    }
+
+    private static func launchPathMatches(_ item: LaunchItem, app: AppInfo) -> Bool {
+        ([item.program] + item.arguments).contains {
+            guard $0.hasPrefix("/") else { return false }
+            let path = URL(fileURLWithPath: $0).standardizedFileURL.path
+            return path == app.path.path || path.hasPrefix(app.path.path + "/")
         }
     }
 
     func linkedApp(for item: LaunchItem) -> AppInfo? {
-        if !item.program.isEmpty, let match = apps.first(where: { item.program.contains($0.path.path) }) {
-            return match
-        }
-        let labelNorm = Inventory.normalizeName(item.label)
-        return apps.first { app in
-            let bidNorm = Inventory.normalizeName(app.bundleID)
-            return bidNorm.count >= 6 && labelNorm.contains(bidNorm)
+        if let match = apps.first(where: { Self.launchPathMatches(item, app: $0) }) { return match }
+        let matches = apps.filter { Self.launchMatches(item, app: $0) }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func softwareCopies(of app: AppInfo) -> [AppInfo] {
+        guard let id = app.softwareGroupID else { return [] }
+        return apps.filter { $0.id != app.id && $0.softwareGroupID == id }
+    }
+
+    func refreshSoftwareRunningPaths() {
+        let paths = NSWorkspace.shared.runningApplications.compactMap(\.bundleURL)
+            .map { ScanCoverage.canonical($0).path }
+        softwareRunningPaths = Set(paths)
+    }
+
+    func enableSoftwareDiscovery() {
+        refreshSoftwareRunningPaths()
+        guard !softwareDiscoveryEnabled else { return }
+        softwareDiscoveryEnabled = true
+        refreshSoftwareDiscovery()
+    }
+
+    func setSoftwareRoot(_ url: URL, included: Bool) {
+        let path = ScanCoverage.canonical(url).path
+        var chosen = Set(softwareExtraRoots)
+        if included { chosen.insert(path) } else { chosen.remove(path) }
+        softwareExtraRoots = chosen.sorted()
+        UserDefaults.standard.set(softwareExtraRoots, forKey: "softwareExtraRoots")
+        refreshSoftwareDiscovery()
+    }
+
+    private func refreshSoftwareDiscovery() {
+        if scanning {
+            softwareRescanPending = true
+        } else {
+            scan()
         }
     }
 
     static func roots() -> [URL] {
-        let dirs = ["/Applications", NSHomeDirectory() + "/Applications"]
-        return dirs.filter { FileManager.default.fileExists(atPath: $0) }
-                   .map { URL(fileURLWithPath: $0) }
+        [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: NSHomeDirectory() + "/Applications")]
     }
 
-    func scan() {
+    private static func dataOwnerPaths(in apps: [AppInfo]) -> Set<String> {
+        var owners: [String: AppInfo] = [:]
+        var paths: Set<String> = []
+        for app in apps {
+            guard let groupID = app.softwareGroupID else {
+                paths.insert(app.id)
+                continue
+            }
+            let current = owners[groupID]
+            let standard = SoftwareRegistry.isStandardAppLocation(app.path)
+            let currentStandard = current.map { SoftwareRegistry.isStandardAppLocation($0.path) } ?? false
+            if current == nil || (standard && !currentStandard)
+                || (standard == currentStandard && app.id < (current?.id ?? "")) {
+                owners[groupID] = app
+            }
+        }
+        paths.formUnion(owners.values.map(\.id))
+        return paths
+    }
+
+    func scan(includeSpaceSources: Bool = false) {
         guard !scanning else { return }
         scanning = true
         progress = 0
@@ -570,23 +1269,26 @@ final class Inventory: ObservableObject {
         elapsed = 0
         status = "定位 App…"
         startTicker()
-        Inventory.resetSizeCache()
 
         let fda = Inventory.hasFullDiskAccess()
         fullDiskAccess = fda
         disk = DiskSpace.current()
 
+        let expanded = softwareDiscoveryEnabled
+        let extraRoots = softwareExtraRoots.map { URL(fileURLWithPath: $0) }
+        let downloads = URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")
+        let roots = Inventory.roots() + extraRoots + (expanded ? [downloads] : [])
+        let running = expanded ? NSWorkspace.shared.runningApplications.compactMap(\.bundleURL) : []
         DispatchQueue.global(qos: .userInitiated).async {
             let casks = Inventory.homebrewCaskIndex()
-            var paths: [URL] = []
-            for root in Inventory.roots() {
-                let items = (try? FileManager.default.contentsOfDirectory(
-                    at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-                paths.append(contentsOf: items.filter { $0.pathExtension == "app" })
-            }
-            paths.sort { $0.lastPathComponent < $1.lastPathComponent }
+            let discovery = SoftwareRegistry.discover(roots: roots, requiredRoots: extraRoots, running: running)
+            let paths = discovery.apps
             let total = paths.count
-            DispatchQueue.main.async { self.totalApps = total }
+            DispatchQueue.main.async {
+                self.totalApps = total
+                self.softwareCoverage = discovery.coverage
+                self.softwareDownloads = discovery.downloads
+            }
 
             // Stage 1: Parallel app bundle scanning (6 workers) with throttled UI updates
             let s1Lock = NSLock()
@@ -641,6 +1343,8 @@ final class Inventory: ObservableObject {
 
             // Stage 2: Parallel leftover matching (8 workers) with throttled UI updates
             let index = Inventory.libraryIndex()
+            let dataOwners = Inventory.dataOwnerPaths(in: sortedFound)
+            let sizes = NSCache<NSString, NSNumber>()
             let s2Lock = NSLock()
             var updatedApps = sortedFound
             var loDone = 0
@@ -651,7 +1355,9 @@ final class Inventory: ObservableObject {
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
                     sem.wait()
-                    let leftovers = Inventory.leftovers(for: app, index: index, fda: fda)
+                    let leftovers = dataOwners.contains(app.id)
+                        ? Inventory.leftovers(for: app, index: index, fda: fda, sizes: sizes)
+                        : []
                     sem.signal()
 
                     s2Lock.lock()
@@ -689,20 +1395,19 @@ final class Inventory: ObservableObject {
                     self.resetSizeBaseline()
                 }
                 // Stagger secondary scans after main scan completes to avoid SSD I/O contention
-                if self.devCaches.isEmpty && !self.scanningDevCaches {
+                if includeSpaceSources {
+                    self.scanSpaceSources()
+                } else if self.spaceCoverage[.caches] == nil {
                     self.scanDevCaches()
                 }
-                if self.orphans.isEmpty && !self.scanningOrphans {
+                if self.softwareRescanPending {
+                    self.softwareRescanPending = false
+                    self.scan()
+                } else if self.orphans.isEmpty && !self.scanningOrphans {
                     self.scanOrphans()
                 }
             }
         }
-    }
-
-    static func resetSizeCache() {
-        sizeLock.lock()
-        sizeCache.removeAll()
-        sizeLock.unlock()
     }
 
     private func startTicker() {
@@ -720,28 +1425,9 @@ final class Inventory: ObservableObject {
 
     // MARK: - Homebrew Cask & Mach-O Arch detection
 
-    static func homebrewCaskIndex() -> [String: String] {
-        var map: [String: String] = [:]
-        for root in ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"] {
-            guard let casks = try? FileManager.default.contentsOfDirectory(atPath: root) else { continue }
-            for cask in casks where !cask.hasPrefix(".") {
-                let norm = normalizeName(cask)
-                map[norm] = cask
-                let caskPath = root + "/" + cask
-                if let versions = try? FileManager.default.contentsOfDirectory(atPath: caskPath) {
-                    for ver in versions where !ver.hasPrefix(".") {
-                        let verPath = caskPath + "/" + ver
-                        if let files = try? FileManager.default.contentsOfDirectory(atPath: verPath) {
-                            for f in files where f.hasSuffix(".app") {
-                                let appName = String(f.dropLast(4))
-                                map[normalizeName(appName)] = cask
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return map
+    static func homebrewCaskIndex() -> BrewCaskIndex {
+        SoftwareRegistry.caskIndex(at: [URL(fileURLWithPath: "/opt/homebrew/Caskroom", isDirectory: true),
+                                        URL(fileURLWithPath: "/usr/local/Caskroom", isDirectory: true)])
     }
 
     static func detectArch(bundleURL: URL, executableName: String?) -> AppArch {
@@ -1039,13 +1725,7 @@ final class Inventory: ObservableObject {
     /// Blocking scan used by the offscreen snapshot tool.
     func scanSync() {
         let casks = Inventory.homebrewCaskIndex()
-        var paths: [URL] = []
-        for root in Inventory.roots() {
-            let items = (try? FileManager.default.contentsOfDirectory(
-                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-            paths.append(contentsOf: items.filter { $0.pathExtension == "app" })
-        }
-        paths.sort { $0.lastPathComponent < $1.lastPathComponent }
+        let paths = SoftwareRegistry.discover(roots: Inventory.roots()).apps
         var found: [AppInfo] = []
         for url in paths {
             var info = Inventory.readBundle(url, caskIndex: casks)
@@ -1054,8 +1734,11 @@ final class Inventory: ObservableObject {
         }
         found.sort { $0.size > $1.size }
         let fda = Inventory.hasFullDiskAccess()
-        for i in found.indices {
-            found[i].leftovers = Inventory.leftovers(for: found[i], fda: fda)
+        let index = Inventory.libraryIndex()
+        let sizes = NSCache<NSString, NSNumber>()
+        let dataOwners = Inventory.dataOwnerPaths(in: found)
+        for i in found.indices where dataOwners.contains(found[i].id) {
+            found[i].leftovers = Inventory.leftovers(for: found[i], index: index, fda: fda, sizes: sizes)
         }
         apps = found
         fullDiskAccess = fda
@@ -1072,7 +1755,7 @@ final class Inventory: ObservableObject {
         return false
     }
 
-    static func readBundle(_ url: URL, caskIndex: [String: String] = [:]) -> AppInfo {
+    static func readBundle(_ url: URL, caskIndex: BrewCaskIndex = BrewCaskIndex()) -> AppInfo {
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
         let dict = NSDictionary(contentsOf: plistURL) as? [String: Any] ?? [:]
         let name = (dict["CFBundleDisplayName"] as? String)
@@ -1089,46 +1772,54 @@ final class Inventory: ObservableObject {
         let receiptPath = url.appendingPathComponent("Contents/_MASReceipt/receipt").path
         let fileBaseNorm = normalizeName(url.deletingPathExtension().lastPathComponent)
         let nameNorm = normalizeName(name)
-        var source: InstallSource = .manual
-        var brewCask: String? = nil
-        if FileManager.default.fileExists(atPath: receiptPath) {
-            source = .appStore
-        } else if let cask = caskIndex[fileBaseNorm] ?? caskIndex[nameNorm] {
-            source = .homebrew
-            brewCask = cask
-        }
+        let evidence = caskIndex.targets[url.path]
+        let hasStoreReceipt = FileManager.default.fileExists(atPath: receiptPath)
+        let source: InstallSource = hasStoreReceipt ? .appStore : (evidence == nil ? .manual : .homebrew)
+        let possibleBrew = source == .manual
+            && (caskIndex.possibleTargets.contains(fileBaseNorm) || caskIndex.possibleTargets.contains(nameNorm))
         return AppInfo(name: name, path: url, bundleID: bid, version: ver,
-                       size: 0, lastUsed: last, isSystem: url.path.hasPrefix("/System/"),
-                       arch: arch, source: source, brewCask: brewCask)
+                       size: 0, lastUsed: last, isSystem: SoftwareRegistry.isProtected(url),
+                       arch: arch, source: source, brewCask: evidence?.token,
+                       softwareIdentity: SoftwarePathIdentity(url, directory: true),
+                       downloadOrigin: SoftwareRegistry.downloadHost(for: url),
+                       brewInstallation: source == .homebrew ? evidence : nil, possibleBrewInstall: possibleBrew)
     }
 
     /// Fast POSIX fts_open allocated-size walker (avoids ObjC URL & resourceValues overhead).
     static func directorySize(_ url: URL) -> Int64 {
-        let path = url.path
-        sizeLock.lock()
-        if let cached = sizeCache[path] {
-            sizeLock.unlock()
-            return cached
-        }
-        sizeLock.unlock()
+        allocatedSize(url, recordingErrors: false).bytes
+    }
 
+    static func measureDirectory(_ url: URL) -> (bytes: Int64, unreadable: Set<String>) {
+        allocatedSize(url, recordingErrors: true)
+    }
+
+    private static func allocatedSize(_ url: URL, recordingErrors: Bool) -> (bytes: Int64, unreadable: Set<String>) {
+        let path = url.path
         var total: Int64 = 0
+        var unreadable: Set<String> = []
         path.withCString { cstr in
             var cPaths: [UnsafeMutablePointer<CChar>?] = [strdup(cstr), nil]
             defer { free(cPaths[0]) }
-            guard let fts = fts_open(&cPaths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else { return }
+            guard let fts = fts_open(&cPaths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else {
+                if recordingErrors { unreadable.insert(path) }
+                return
+            }
             defer { fts_close(fts) }
             while let ent = fts_read(fts) {
-                if Int32(ent.pointee.fts_info) == FTS_F, let st = ent.pointee.fts_statp {
+                switch Int32(ent.pointee.fts_info) {
+                case FTS_F:
+                    guard let st = ent.pointee.fts_statp else { continue }
                     total += Int64(st.pointee.st_blocks) * 512
+                case FTS_DNR, FTS_ERR, FTS_NS:
+                    if recordingErrors { unreadable.insert(String(cString: ent.pointee.fts_path)) }
+                default:
+                    break
                 }
             }
         }
 
-        sizeLock.lock()
-        sizeCache[path] = total
-        sizeLock.unlock()
-        return total
+        return (total, unreadable)
     }
 
     static func breakdownTiles(for app: AppInfo) -> [BreakdownTile] {
@@ -1236,7 +1927,8 @@ final class Inventory: ObservableObject {
         return out
     }
 
-    static func leftovers(for app: AppInfo, index: [LibraryEntry], fda: Bool) -> [Leftover] {
+    static func leftovers(for app: AppInfo, index: [LibraryEntry], fda: Bool,
+                          sizes: NSCache<NSString, NSNumber>? = nil) -> [Leftover] {
         let tokens = matchTokens(app)
         guard !tokens.isEmpty else { return [] }
         var picked: [(URL, Bool)] = []
@@ -1250,7 +1942,14 @@ final class Inventory: ObservableObject {
         }
         var out: [Leftover] = []
         for (url, nested) in picked {
-            let size = directorySize(url)
+            let path = url.path as NSString
+            let size: Int64
+            if let cached = sizes?.object(forKey: path) {
+                size = cached.int64Value
+            } else {
+                size = directorySize(url)
+                sizes?.setObject(NSNumber(value: size), forKey: path)
+            }
             let restricted = size == 0 && (nested || !fda && url.path.contains("/Library/Containers/"))
             guard size > 1024 * 512 || restricted else { continue }
             out.append(Leftover(id: url.path, url: url, size: size, restricted: restricted))

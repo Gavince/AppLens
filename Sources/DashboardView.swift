@@ -12,6 +12,7 @@ extension ContentView {
                 }
 
                 diskStorageCard
+                storageDiagnosis
                 if !inv.growingApps.isEmpty {
                     spaceGrowthSection
                 }
@@ -30,12 +31,12 @@ extension ContentView {
     private var dashboardHeader: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("空间总览")
+                Text("空间概览")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(T.text1)
                 Text(inv.scanning
                      ? "正在扫描 Mac 上的应用与缓存（\(inv.scannedApps)/\(max(inv.totalApps, 1))）…"
-                     : "已扫描 \(inv.apps.count) 个应用 · 所有清理操作都会先移入废纸篓，随时可恢复")
+                     : "已扫描 \(inv.apps.count) 个应用")
                     .font(.system(size: 12))
                     .foregroundStyle(T.text2)
             }
@@ -49,7 +50,7 @@ extension ContentView {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(T.green)
                         Text(inv.totalReclaimedBytes > 0
-                             ? "累计释放 \(humanSize(inv.totalReclaimedBytes))"
+                             ? "累计清理 \(humanSize(inv.totalReclaimedBytes))"
                              : "清理记录")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(T.text1)
@@ -238,7 +239,7 @@ extension ContentView {
                     if !suggestions.isEmpty {
                         ui.selected = Set(suggestions.map { $0.app.id })
                     }
-                    ui.viewMode = .list
+                    showInstalledApps()
                 }
 
                 reclaimCard(
@@ -365,8 +366,7 @@ extension ContentView {
 
                             if item.safeToTrash {
                                 Button("清理") {
-                                    ui.pendingDevCache = item
-                                    ui.confirmDevCache = true
+                                    previewDevCacheCleanup(item)
                                 }
                                 .buttonStyle(GhostButtonStyle(destructive: true))
                             }
@@ -489,7 +489,7 @@ extension ContentView {
                         if intelCount > 0 {
                             ui.query = "Intel"
                             ui.bucketFilter = nil
-                            ui.viewMode = .list
+                            showInstalledApps()
                         }
                     }
 
@@ -504,7 +504,7 @@ extension ContentView {
                     ) {
                         ui.query = ""
                         ui.bucketFilter = .never
-                        ui.viewMode = .list
+                        showInstalledApps()
                     }
                 }
             }

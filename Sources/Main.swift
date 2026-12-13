@@ -7,8 +7,15 @@ struct AppLensApp: App {
     @StateObject private var menuMonitor = SystemMonitor()
 
     var body: some Scene {
-        WindowGroup("应用透视") {
+        WindowGroup("MacLens") {
             ContentView()
+                .appAppearance()
+                .onAppear {
+                    AccountSync.shared.start()
+                    LocalQuotaSync.shared.start()
+                    ResetAlert.send = { SystemNotifier.notify(title: $0, body: $1) }
+                    ResetWatch.shared.start()
+                }
         }
         .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)
@@ -22,14 +29,16 @@ struct AppLensApp: App {
 
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             MenuBarPanel(monitor: menuMonitor)
+                .appAppearance()
         } label: {
-            Label("应用透视", systemImage: "gauge.with.dots.needle.33percent")
+            Label("MacLens", systemImage: "gauge.with.dots.needle.33percent")
         }
         .menuBarExtraStyle(.window)
     }
 }
 
 private struct MenuBarPanel: View {
+    @ObservedObject var usage = TokenStore.shared
     @ObservedObject var monitor: SystemMonitor
     @Environment(\.openWindow) private var openWindow
 
@@ -40,7 +49,7 @@ private struct MenuBarPanel: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("应用透视", systemImage: "gauge.with.dots.needle.33percent")
+                Label("MacLens", systemImage: "gauge.with.dots.needle.33percent")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text(loadA.title)
@@ -82,6 +91,12 @@ private struct MenuBarPanel: View {
                 }
             }
 
+            if let ledger = usage.ledger {
+                Divider()
+                Text("今日 Token 用量 · " + usage.today.formatted() + " tokens")
+                Text("更新于 " + ledger.updated.formatted()).font(.caption).foregroundStyle(T.text2)
+            }
+            MenuQuota()
             if !monitor.groups.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
@@ -123,6 +138,7 @@ private struct MenuBarPanel: View {
         .padding(14)
         .frame(width: 290)
         .onAppear {
+            if usage.ledger != nil { usage.scan() }
             monitor.start()
         }
         .onDisappear {

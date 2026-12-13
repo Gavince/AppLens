@@ -110,7 +110,7 @@ extension ContentView {
                         ui.treemapPage = clampedTreemapPage + 1
                     }
                     .buttonStyle(GhostButtonStyle())
-                    Button("在列表中查看全部") { ui.viewMode = .list }
+                    Button("在列表中查看全部") { showInstalledApps() }
                         .buttonStyle(GhostButtonStyle())
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -405,7 +405,7 @@ extension ContentView {
                     ui.selection = app.id
                 }
             } else {
-                ui.viewMode = .list
+                showInstalledApps()
             }
         }
         .contextMenu {
@@ -421,14 +421,13 @@ extension ContentView {
                     }
                 }
                 Divider()
-                Button("移到废纸篓") {
+                Button("查看卸载方式") {
                     ui.selection = app.id
-                    ui.pending = app
-                    ui.confirmDelete = true
+                    requestAppRemoval([app])
                 }
                 .disabled(app.isSystem)
             } else {
-                Button("在列表中查看全部") { ui.viewMode = .list }
+                Button("在列表中查看全部") { showInstalledApps() }
             }
         }
         .help(tile.aggregate

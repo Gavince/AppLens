@@ -3,38 +3,65 @@ import AppKit
 
 extension ContentView {
     var listArea: some View {
-        let maxAppSize = max(sortedApps.map(\.size).max() ?? 1, 1)
+        let filter = ui.softwareFilter
+        let apps = filter.includesApps ? sortedApps : []
+        let downloads = filter.includesDownloads ? matchedSoftwareDownloads : []
+        let launchItems = filter.includesLaunch ? matchedSoftwareLaunchItems : []
+        let maxAppSize = max(apps.map(\.size).max() ?? 1, 1)
+        let copies = Dictionary(grouping: inv.apps.compactMap(\.softwareGroupID), by: { $0 })
         return VStack(spacing: 0) {
-            listFilterBar
+            softwareManagementToolbar
             Divider().overlay(T.border1)
-            listHeader
-            Divider().overlay(T.border1)
-            if sortedApps.isEmpty {
+            if filter.includesApps {
+                listFilterBar
+                Divider().overlay(T.border1)
+                if !apps.isEmpty {
+                    listHeader
+                    Divider().overlay(T.border1)
+                }
+            }
+            if apps.isEmpty && downloads.isEmpty && launchItems.isEmpty {
                 if inv.scanning {
                     scanningPlaceholder
                 } else {
-                    ContentUnavailableView(
-                        ui.query.isEmpty && ui.bucketFilter == nil ? "还没有读到 App" : "没有匹配的 App",
-                        systemImage: ui.query.isEmpty && ui.bucketFilter == nil ? "list.bullet" : "magnifyingglass",
-                        description: Text(ui.query.isEmpty && ui.bucketFilter == nil
-                                          ? "点右上角刷新重新扫描"
-                                          : "换个关键词或筛选条件试试"))
+                    ContentUnavailableView(ui.query.isEmpty ? "暂无软件项目" : "没有匹配的项目",
+                                           systemImage: "magnifyingglass",
+                                           description: Text("可以换个关键词、切换类型或检查扫描范围。"))
                 }
             } else {
                 List(selection: $ui.selected) {
-                    ForEach(sortedApps) { app in
-                        listRow(app, maxAppSize: maxAppSize)
-                            .tag(app.id)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                    if !apps.isEmpty {
+                        Section("应用（\(apps.count)）") {
+                            ForEach(apps) { app in
+                                let count = app.softwareGroupID.flatMap { copies[$0]?.count } ?? 0
+                                listRow(app, maxAppSize: maxAppSize, copyCount: count)
+                                    .tag(app.id)
+                                    .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                            }
+                        }
+                    }
+                    if !downloads.isEmpty {
+                        Section("安装文件（\(downloads.count)）") {
+                            ForEach(downloads) { item in softwareDownloadRow(item) }
+                        }
+                    }
+                    if !launchItems.isEmpty {
+                        Section("后台启动项（\(launchItems.count)）") {
+                            ForEach(launchItems) { item in softwareLaunchRow(item) }
+                        }
                     }
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
             }
-            if !ui.selected.isEmpty { batchBar }
+            if filter.includesApps && !selectedApps.isEmpty { batchBar }
         }
         .frame(minWidth: 560)
         .background(T.bgBase)
+        .onChange(of: ui.softwareFilter) {
+            ui.selected.removeAll()
+            ui.selection = nil
+        }
     }
 
     private var listFilterBar: some View {
@@ -121,7 +148,7 @@ extension ContentView {
         .buttonStyle(.plain)
     }
 
-    private func listRow(_ app: AppInfo, maxAppSize: Int64) -> some View {
+    private func listRow(_ app: AppInfo, maxAppSize: Int64, copyCount: Int) -> some View {
         let isOpen = ui.selection == app.id
         let isHover = ui.hovered == app.id
         let usage = bucket(for: app.lastUsed)
@@ -143,23 +170,20 @@ extension ContentView {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(T.amber.opacity(0.14), in: Capsule())
                     }
-                    if app.source == .homebrew {
-                        Text("Brew")
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundStyle(T.text3)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(T.layer2, in: Capsule())
+                    if copyCount > 1 {
+                        Text("\(copyCount) 份")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(T.amber)
+                            .help("发现 \(copyCount) 份具有相同包标识符的应用")
+                    }
+                    if inv.softwareRunningPaths.contains(app.id) {
+                        Text("运行中").font(.system(size: 9, weight: .medium)).foregroundStyle(T.green)
                     }
                 }
-                HStack(spacing: 6) {
-                    Text("v\(app.version)")
-                        .font(.system(size: 10)).foregroundStyle(T.text3)
-                    if app.cacheSize > 5 * 1024 * 1024 {
-                        Text("· 含缓存 \(humanSize(app.cacheSize))")
-                            .font(.system(size: 10)).foregroundStyle(T.green)
-                    }
-                }
-                .lineLimit(1)
+                Text((app.path.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.system(size: 10.5)).foregroundStyle(T.text2)
+                    .lineLimit(1).truncationMode(.middle).help(app.path.path)
+                Text("v\(app.version) · \(app.softwareSourceTitle)")
+                    .font(.system(size: 10)).foregroundStyle(T.text3).lineLimit(1)
             }
 
             Spacer(minLength: 8)
@@ -235,18 +259,15 @@ extension ContentView {
                 }
             }
             Divider()
-            Button("移到废纸篓") {
-                ui.selected = [app.id]
-                ui.confirmBatch = true
-            }
-            .disabled(app.isSystem)
+            Button("查看卸载方式") { requestAppRemoval([app]) }
+                .disabled(ui.checkingSoftwareRemoval)
         }
         .help("\(app.name) · \(humanSize(app.size)) · \(app.arch.rawValue) · \(bucketLabel(usage))")
     }
 
     private var batchBar: some View {
         HStack(spacing: 10) {
-            Text("已选 \(ui.selected.count) 个 · \(humanSize(selectedSize))")
+            Text("已选 \(selectedApps.count) 个应用")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
             Toggle("含残留", isOn: $ui.batchWithLeftovers)
                 .toggleStyle(.checkbox).controlSize(.mini)
@@ -254,8 +275,11 @@ extension ContentView {
             Spacer()
             Button("取消") { ui.selected.removeAll() }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { ui.confirmBatch = true }
-                .buttonStyle(GhostButtonStyle(destructive: true))
+            Button(ui.checkingSoftwareRemoval ? "检查中…" : "查看卸载方式") {
+                requestAppRemoval(selectedApps)
+            }
+            .buttonStyle(GhostButtonStyle())
+            .disabled(ui.checkingSoftwareRemoval)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(T.layer1)
