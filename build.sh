@@ -35,6 +35,19 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/AppLens "$APP/Contents/MacOS/AppLens"
 cp Info.plist "$APP/Contents/Info.plist"
+if [ -n "${APPLENS_BUILD_VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APPLENS_BUILD_VERSION" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APPLENS_BUILD_VERSION" "$APP/Contents/Info.plist"
+fi
 cp Assets/AppLens.icns "$APP/Contents/Resources/AppLens.icns"
-codesign --force -s - "$APP" 2>/dev/null || echo "(codesign skipped)"
+if [ -n "${APPLENS_SIGN_IDENTITY:-}" ]; then
+  signing_flags=()
+  if [ -n "${APPLENS_SIGN_KEYCHAIN:-}" ]; then
+    signing_flags+=(--keychain "$APPLENS_SIGN_KEYCHAIN")
+  fi
+  codesign --force --timestamp --options runtime --sign "$APPLENS_SIGN_IDENTITY" ${signing_flags[@]+"${signing_flags[@]}"} "$APP"
+  codesign --verify --strict "$APP"
+else
+  codesign --force -s - "$APP"
+fi
 echo "built $APP$([ "$UNIVERSAL" -eq 1 ] && echo " (universal)" || echo " ($(uname -m))")"

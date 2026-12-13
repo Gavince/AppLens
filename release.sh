@@ -3,13 +3,13 @@
 # CI (.github/workflows/release.yml) then builds the DMG and publishes it.
 #
 #   ./release.sh 1.2.0            full release
-#   ./release.sh 1.2.0 --dry-run  everything except commit/tag/push
+#   ./release.sh 1.2.0 --dry-run  build a versioned app without changing the source plist
 set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="${1:-}"
 DRY_RUN="${2:-}"
-if [ -z "$VERSION" ]; then
+if [ -z "$VERSION" ] || [ "$#" -gt 2 ] || [[ -n "$DRY_RUN" && "$DRY_RUN" != "--dry-run" ]]; then
   echo "usage: ./release.sh <major.minor.patch> [--dry-run]" >&2
   exit 1
 fi
@@ -32,16 +32,15 @@ if [ "$DRY_RUN" != "--dry-run" ]; then
   fi
 fi
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Info.plist
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" Info.plist
-
-./build.sh
+APPLENS_BUILD_VERSION="$VERSION" ./build.sh
 
 if [ "$DRY_RUN" = "--dry-run" ]; then
-  git checkout -- Info.plist
-  echo "dry run ok for v$VERSION (version restored)"
+  echo "dry run ok for v$VERSION"
   exit 0
 fi
+
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Info.plist
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" Info.plist
 
 git add Info.plist
 git commit -m "Release v$VERSION"

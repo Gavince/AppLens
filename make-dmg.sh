@@ -18,10 +18,12 @@ APP_NAME="AppLens"
 OUT="build/${APP_NAME}-${VERSION}.dmg"
 STAGE=".build/dmg"
 
-./build.sh "${BUILD_FLAGS[@]}"
+if [ -n "${APPLENS_NOTARY_PROFILE:-}" ] && [ -z "${APPLENS_SIGN_IDENTITY:-}" ]; then
+  echo "Notarization requires APPLENS_SIGN_IDENTITY (Developer ID Application)." >&2
+  exit 1
+fi
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${APP_NAME}.app/Contents/Info.plist"
-codesign --force -s - "${APP_NAME}.app" 2>/dev/null || true
+APPLENS_BUILD_VERSION="$VERSION" ./build.sh ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
@@ -37,7 +39,27 @@ hdiutil create \
   -ov \
   "$OUT" >/dev/null
 
-codesign --force -s - "$OUT" 2>/dev/null || true
+if [ -n "${APPLENS_SIGN_IDENTITY:-}" ]; then
+  keychain_flags=()
+  if [ -n "${APPLENS_SIGN_KEYCHAIN:-}" ]; then
+    keychain_flags+=(--keychain "$APPLENS_SIGN_KEYCHAIN")
+  fi
+  codesign --force --timestamp --sign "$APPLENS_SIGN_IDENTITY" ${keychain_flags[@]+"${keychain_flags[@]}"} "$OUT"
+  if [ -n "${APPLENS_NOTARY_PROFILE:-}" ]; then
+    submission=$(xcrun notarytool submit "$OUT" --keychain-profile "$APPLENS_NOTARY_PROFILE" \
+      ${keychain_flags[@]+"${keychain_flags[@]}"} --wait --timeout 15m --output-format json)
+    status=$(printf '%s' "$submission" | plutil -extract status raw -)
+    if [ "$status" != "Accepted" ]; then
+      printf '%s\n' "$submission" >&2
+      exit 1
+    fi
+    xcrun stapler staple "$OUT"
+    xcrun stapler validate "$OUT"
+  fi
+  codesign --verify --strict "$OUT"
+else
+  codesign --force -s - "$OUT"
+fi
 
 echo "built $OUT"
 shasum -a 256 "$OUT" | tee "${OUT}.sha256"
