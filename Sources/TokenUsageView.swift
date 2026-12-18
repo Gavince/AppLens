@@ -154,6 +154,7 @@ struct UsagePanel: View {
         @Published var dates = false
         @Published var quotas = false
         @Published var annual = false
+        @Published var pinned: Int?
     }
     @StateObject private var controls = Controls()
     @ObservedObject var store: TokenStore
@@ -279,7 +280,7 @@ struct UsagePanel: View {
                             UsageHeadline(info:overview,period:store.rangeActive ? "所选日期" : store.period.rawValue,editPrices:{ controls.pricing = true },privacy:privacy)
                                 .popover(isPresented:$controls.pricing) { PriceEditor(store:store,info:overview,expanded:true).padding().frame(width:510) }
                             ZStack {
-                                if let trend = snapshot?.trend { TokenTrendChart(data:trend,notation:notation,store:store,privacy:privacy)
+                                if let trend = snapshot?.trend { TokenTrendChart(data:trend,notation:notation,store:store,privacy:privacy,linkedSelection:privacy ? nil : $controls.pinned)
                                     .id(privacy)
                                     .id("\(store.period)-\(store.rangeActive)-\(store.from)-\(store.to)-\(query)-\(project ?? "")").transition(.opacity) }
                             }.animation(reduceTrendMotion ? nil : .easeOut(duration:0.16),value:store.period)
@@ -293,7 +294,7 @@ struct UsagePanel: View {
                         if tools { toolDetails(ledger,events:filtered) }
                         else if filtered.isEmpty { Text("所选范围内没有匹配的用量记录").font(.headline) }
                         else if models { ModelComparison(events:filtered,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
-                        else if !privacy { summary(snapshot.rows) }
+                        else if !privacy { summary(snapshot) }
                         if page == .usage {
                             PeriodActivity(events:snapshot.activity,ledger:ledger,store:store,now:now)
                             if !store.rangeActive && store.period == .all {
@@ -318,7 +319,19 @@ struct UsagePanel: View {
                     }
                 }.padding(T.Space.page).frame(maxWidth:.infinity,alignment:.leading)
             }.id(page)
-        }.task(id:key) {
+        }
+        .onKeyPress(.escape) {
+            guard page == .usage, controls.pinned != nil else { return .ignored }
+            controls.pinned = nil
+            return .handled
+        }
+        .onChange(of:privacy) { controls.pinned = nil }
+        .onChange(of:key) { old,new in
+            if old.period != new.period || old.from != new.from || old.to != new.to ||
+                old.query != new.query || old.project != new.project || old.day != new.day ||
+                old.overview != new.overview || new.revision == nil { controls.pinned = nil }
+        }
+        .task(id:key) {
             guard let ledger = store.ledger else { controls.snapshot = nil; return }
             guard controls.snapshot?.key != key else { return }
             if controls.snapshot?.key.query != key.query && !key.query.isEmpty {
@@ -330,7 +343,16 @@ struct UsagePanel: View {
                 UsageSnapshot(key:key,events:ledger.events,now:now,end:end)
             }
             let result = await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
-            if !Task.isCancelled { controls.snapshot = result }
+            if !Task.isCancelled {
+                if let i = controls.pinned {
+                    let bins = result?.trend?.bins ?? []
+                    let old = controls.snapshot?.trend?.bins ?? []
+                    if !bins.indices.contains(i) || !old.indices.contains(i) || bins[i].tick != old[i].tick {
+                        controls.pinned = nil
+                    }
+                }
+                controls.snapshot = result
+            }
         }
     }
 
@@ -493,8 +515,9 @@ struct UsagePanel: View {
             }
         }
     }
-    private func summary(_ rows:[UsageRank]) -> some View {
-        return UsageComposition(rows:rows,group:$store.overviewGroup,notation:notation,openProject:openProject) { tool in
+    private func summary(_ snapshot:UsageSnapshot) -> some View {
+        let range = store.rangeActive ? "所选日期" : store.period.rawValue
+        return LinkedComposition(snapshot:snapshot,range:range,pinned:$controls.pinned,group:$store.overviewGroup,notation:notation,openProject:openProject) { tool in
             store.tool = tool
             navigate(.tools)
         }

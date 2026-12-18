@@ -19,6 +19,16 @@ import Foundation
         precondition(snapshot(events,period:.week,query:"sample").info?.counts.total == 16)
         precondition(snapshot(events,query:"missing").filtered.isEmpty)
         precondition(snapshot(events,overview:false).info == nil)
+        let other = TokenEvent(date:start,tool:"Other",session:"1",cwd:"/demo/a",model:"Sample",counts:TokenCounts(input:3))
+        let week = snapshot(events + [other],period:.week)
+        let bin = week.trend!.bins.last!
+        precondition(week.info?.counts.total == 19 && bin.total == 7)
+        for dimension in ["工具与 API","模型","工作目录","会话"] {
+            let rows = UsageRank.group(bin.events,by:dimension,prices:[:]) { _,_ in nil }
+            precondition(rows.reduce(0) { $0 + $1.tokens } == bin.total)
+            if dimension == "会话" { precondition(rows.count == 2) }
+        }
+        precondition(week.rows.reduce(0) { $0 + $1.tokens } == 19)
         let sample = Array(repeating:event(0,1),count:20000)
         let clock = ContinuousClock()
         let elapsed = clock.measure {

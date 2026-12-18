@@ -145,6 +145,8 @@ struct TokenTrendChart: View {
     var store: TokenStore? = nil
     var privacy = false
 
+    var linkedSelection: Binding<Int?>? = nil
+
     private final class MetricChoice: ObservableObject {
         @Published var metric = TrendMetric.total
     }
@@ -156,7 +158,7 @@ struct TokenTrendChart: View {
             return UsageInsights(events:events,period:.all,previous:0,prices:store.prices,cost:store.cost).high
         }
         return TrendPlot(data:data,notation:notation,chartTitle:chartTitle,privacy:privacy,
-                         canChoose:store != nil,plot:plot,choice:$choice.metric)
+                         canChoose:store != nil,plot:plot,choice:$choice.metric,linkedSelection:linkedSelection)
     }
 }
 
@@ -167,6 +169,14 @@ private struct TrendPlot: View {
     let privacy, canChoose: Bool
     let plot: TrendValues
     @Binding var choice: TrendMetric
+    let linkedSelection: Binding<Int?>?
+    private var pinned: Int? {
+        get { if let linkedSelection { return linkedSelection.wrappedValue }; return cursor.pinned }
+        nonmutating set {
+            if let linkedSelection { linkedSelection.wrappedValue = newValue }
+            else { cursor.pinned = newValue }
+        }
+    }
     private var metric: TrendMetric { plot.metric }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private final class Cursor: ObservableObject {
@@ -175,7 +185,7 @@ private struct TrendPlot: View {
     }
     @StateObject private var cursor = Cursor()
     private var selected: Int? {
-        guard let i = cursor.pinned ?? cursor.hover, data.bins.indices.contains(i), !data.bins[i].future else { return nil }
+        guard let i = pinned ?? cursor.hover, data.bins.indices.contains(i), !data.bins[i].future else { return nil }
         return i
     }
 
@@ -225,40 +235,40 @@ private struct TrendPlot: View {
                                 return
                             }
                             let i = min(data.bins.count-1,max(0,Int(point.x/width)))
-                            if cursor.pinned == nil && cursor.hover != i { cursor.hover = i }
+                            if pinned == nil && cursor.hover != i { cursor.hover = i }
                         }
                         .padding(.leading,60)
                     }
                 }.frame(height:144)
                 .focusable()
                 .onKeyPress(keys:[.leftArrow,.rightArrow,.escape]) { key in
-                    if key.key == .escape { cursor.pinned = nil; return .handled }
+                    if key.key == .escape { pinned = nil; return .handled }
                     guard let last = data.bins.lastIndex(where:{!$0.future}) else { return .ignored }
-                    let next = cursor.pinned.map { $0 + (key.key == .leftArrow ? -1 : 1) } ?? plot.peaks.first ?? 0
-                    cursor.pinned = min(last,max(0,next))
+                    let next = pinned.map { $0 + (key.key == .leftArrow ? -1 : 1) } ?? plot.peaks.first ?? 0
+                    pinned = min(last,max(0,next))
                     return .handled
                 }
                 HStack(spacing:6) {
-                    Image(systemName:cursor.pinned == nil ? "cursorarrow" : "pin.fill")
+                    Image(systemName:pinned == nil ? "cursorarrow" : "pin.fill")
                     if let i = selected {
                         Text(description(i,plot)).fontWeight(.medium)
-                        if cursor.pinned != nil {
-                            Button("取消固定") { cursor.pinned = nil }.buttonStyle(.link)
+                        if pinned != nil {
+                            Button("取消固定") { pinned = nil }.buttonStyle(.link)
                         }
                     } else {
                         if let i = plot.peaks.first {
                             Text(data.bins[i].label + " 占" + (plot.peaks.count > 1 ? "（并列）" : "") + (plot.peak/plot.total).formatted(.percent.precision(.fractionLength(1))))
                         } else { Text(metric == .cost ? "暂无正值估算" : "暂无用量") }
                         Spacer()
-                        Text((plot.average > 0 ? "虚线均值 " + display(plot.average,metric) : "") + (metric == .cost ? " · 估算上限，未计未定价项" : " · 点击柱形查看明细"))
+                        Text((plot.average > 0 ? "虚线均值 " + display(plot.average,metric) : "") + (metric == .cost ? " · 估算上限，未计未定价项" : linkedSelection == nil ? " · 点击柱形查看明细" : " · 点击柱形筛选下方构成"))
                     }
                 }.font(.callout).foregroundStyle(.secondary).frame(height:18)
-                if let i = cursor.pinned, data.bins.indices.contains(i) {
+                if let i = pinned, data.bins.indices.contains(i) {
                     Divider()
                     let rows = data.bins[i].events
                     let c = rows.reduce(TokenCounts()){$0+$1.counts}
                     Text("未缓存输入 " + notation.display(c.input) + "   ·   输出 " + notation.display(c.output) + "   ·   缓存读取 " + notation.display(c.read) + "   ·   缓存写入 " + notation.display(c.write)).font(.callout)
-                    if !privacy {
+                    if !privacy && linkedSelection == nil {
                         Text("来源明细 · 全部 Token").font(.caption).foregroundStyle(.secondary)
                         UsageBreakdown(events:rows).id(i)
                     }
@@ -320,10 +330,10 @@ private struct TrendPlot: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard !bin.future else { return }
-            cursor.pinned = cursor.pinned == index ? nil : index
+            pinned = pinned == index ? nil : index
         }
         .accessibilityElement(children:.ignore)
-        .accessibilityAction { if !bin.future { cursor.pinned = cursor.pinned == index ? nil : index } }
+        .accessibilityAction { if !bin.future { pinned = pinned == index ? nil : index } }
         .accessibilityLabel(bin.future ? "\(index) 点，尚未到达" : description(index,plot))
     }
 

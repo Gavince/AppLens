@@ -115,44 +115,47 @@ extension ContentView {
             Divider().opacity(0.6)
 
             // Main elevated list card on T.canvas
-            VStack(spacing: 0) {
-                if filter.includesApps && !apps.isEmpty {
-                    listHeader
-                    Divider().opacity(0.5)
-                }
-                if apps.isEmpty && downloads.isEmpty && launchItems.isEmpty {
-                    if inv.scanning {
-                        scanningPlaceholder
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            GeometryReader { proxy in
+                let compact = proxy.size.width < 800
+                VStack(spacing: 0) {
+                    if filter.includesApps && !apps.isEmpty {
+                        listHeader(compact: compact)
+                        Divider().opacity(0.5)
+                    }
+                    if apps.isEmpty && downloads.isEmpty && launchItems.isEmpty {
+                        if inv.scanning {
+                            scanningPlaceholder
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ContentUnavailableView(ui.query.isEmpty ? "暂无软件项目" : "没有匹配的项目",
+                                                   systemImage: "magnifyingglass",
+                                                   description: Text("可以换个关键词、切换类型或检查扫描范围。"))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     } else {
-                        ContentUnavailableView(ui.query.isEmpty ? "暂无软件项目" : "没有匹配的项目",
-                                               systemImage: "magnifyingglass",
-                                               description: Text("可以换个关键词、切换类型或检查扫描范围。"))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        List(selection: $ui.selected) {
+                            if !apps.isEmpty {
+                                ForEach(apps) { app in
+                                    let count = app.softwareGroupID.flatMap { copies[$0]?.count } ?? 0
+                                    listRow(app, maxTotalSize: maxTotalSize, copyCount: count, compact: compact)
+                                        .tag(app.id)
+                                        .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
+                                }
+                            }
+                            if !downloads.isEmpty {
+                                Section("安装文件（\(downloads.count)）") {
+                                    ForEach(downloads) { item in softwareDownloadRow(item) }
+                                }
+                            }
+                            if !launchItems.isEmpty {
+                                Section("后台启动项（\(launchItems.count)）") {
+                                    ForEach(launchItems) { item in softwareLaunchRow(item) }
+                                }
+                            }
+                        }
+                        .listStyle(.inset)
+                        .scrollContentBackground(.hidden)
                     }
-                } else {
-                    List(selection: $ui.selected) {
-                        if !apps.isEmpty {
-                            ForEach(apps) { app in
-                                let count = app.softwareGroupID.flatMap { copies[$0]?.count } ?? 0
-                                listRow(app, maxTotalSize: maxTotalSize, copyCount: count)
-                                    .tag(app.id)
-                                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
-                            }
-                        }
-                        if !downloads.isEmpty {
-                            Section("安装文件（\(downloads.count)）") {
-                                ForEach(downloads) { item in softwareDownloadRow(item) }
-                            }
-                        }
-                        if !launchItems.isEmpty {
-                            Section("后台启动项（\(launchItems.count)）") {
-                                ForEach(launchItems) { item in softwareLaunchRow(item) }
-                            }
-                        }
-                    }
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
                 }
             }
             .background(T.cardFill, in: RoundedRectangle(cornerRadius: T.Radius.card, style: .continuous))
@@ -206,7 +209,7 @@ extension ContentView {
         .buttonStyle(.plain)
     }
 
-    private var listHeader: some View {
+    private func listHeader(compact: Bool) -> some View {
         let allOn = !sortedApps.isEmpty && sortedApps.allSatisfy { ui.selected.contains($0.id) }
         return HStack(spacing: 8) {
             Button {
@@ -225,11 +228,13 @@ extension ContentView {
 
             sortButton("应用", .name, width: 120, alignment: .leading)
             Spacer(minLength: 6)
-            Text("来源 / 架构")
+            if !compact {
+                Text("来源 / 架构")
                 .font(T.Font.caption).foregroundStyle(T.text3)
                 .frame(width: 120, alignment: .leading)
+            }
             sortButton("数据/缓存", .leftover, width: 78)
-            sortButton("总占用 / 占比", .total, width: 142)
+            sortButton(compact ? "总占用" : "总占用 / 占比", .total, width: compact ? 70 : 142)
             sortButton("最后使用", .lastUsed, width: 82)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -261,7 +266,7 @@ extension ContentView {
         .buttonStyle(.plain)
     }
 
-    private func listRow(_ app: AppInfo, maxTotalSize: Int64, copyCount: Int) -> some View {
+    private func listRow(_ app: AppInfo, maxTotalSize: Int64, copyCount: Int, compact: Bool) -> some View {
         let isOpen = ui.selection == app.id
         let isHover = ui.hovered == app.id
         let usage = bucket(for: app.lastUsed)
@@ -278,19 +283,23 @@ extension ContentView {
                 .resizable().frame(width: 30, height: 30)
 
             VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    Text(app.name)
-                        .font(T.Font.body.weight(.medium)).foregroundStyle(T.text1)
-                        .lineLimit(1).truncationMode(.middle)
+                Text(app.name)
+                    .font(T.Font.body.weight(.medium)).foregroundStyle(T.text1)
+                    .truncationMode(.middle)
+                    .help(app.name + " · " + app.softwareSourceTitle + " · " + app.version)
+                HStack(spacing: 5) {
+                    Text("v\(app.version)")
+                        .font(T.Font.caption).foregroundStyle(T.text2).monospacedDigit()
+                        .truncationMode(.middle)
                     if inv.softwareRunningPaths.contains(app.id) || runningGroup != nil {
                         let memLabel = runningGroup.map { "运行中 · \(liveBytes($0.rss))" } ?? "运行中"
-                        Text(memLabel)
+                        Text(compact ? "运行中" : memLabel).help(memLabel)
                             .font(T.Font.micro.weight(.semibold)).foregroundStyle(T.green)
                             .monospacedDigit()
                             .padding(.horizontal, 6).padding(.vertical, 1.5)
                             .background(T.green.opacity(0.12), in: Capsule())
                     }
-                    if launchCount > 0 {
+                    if !compact && launchCount > 0 {
                         Text("\(launchCount) 守护")
                             .font(T.Font.micro).foregroundStyle(T.text2)
                             .padding(.horizontal, 5).padding(.vertical, 1.5)
@@ -316,11 +325,7 @@ extension ContentView {
                             .font(T.Font.micro.weight(.semibold)).foregroundStyle(T.amber)
                             .help("发现 \(copyCount) 份具有相同包标识符的应用")
                     }
-                }
-                HStack(spacing: 5) {
-                    Text("v\(app.version)")
-                        .font(T.Font.caption).foregroundStyle(T.text2).monospacedDigit()
-                    if !isStandardPath {
+                    if !compact && !isStandardPath {
                         Text("· " + (app.path.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)
                             .font(T.Font.caption).foregroundStyle(T.text3)
                             .lineLimit(1).truncationMode(.middle)
@@ -328,7 +333,7 @@ extension ContentView {
                 }
             }
 
-            Spacer(minLength: 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if isHover {
                 HStack(spacing: 4) {
@@ -360,7 +365,7 @@ extension ContentView {
                 }
             }
 
-            // Source & Architecture column
+            if !compact {
             HStack(spacing: 5) {
                 Text(app.softwareSourceTitle)
                     .font(T.Font.caption).foregroundStyle(T.text2).lineLimit(1)
@@ -379,6 +384,8 @@ extension ContentView {
             }
             .frame(width: 120, alignment: .leading)
 
+            }
+
             // Data / Cache column
             Text(app.leftoverSize > 0 ? humanSize(app.leftoverSize) : "—")
                 .font(T.Font.bodyMedium.weight(app.leftoverSize >= 1_000_000_000 ? .semibold : .regular))
@@ -388,6 +395,7 @@ extension ContentView {
 
             // Dual-segment bar: App bundle (blue) + Data/Cache (amber)
             HStack(spacing: 7) {
+                if !compact {
                 ZStack(alignment: .leading) {
                     Capsule().fill(T.layer3.opacity(0.55)).frame(width: 64, height: 6.5)
                     HStack(spacing: 1) {
@@ -401,6 +409,7 @@ extension ContentView {
                     .clipShape(Capsule())
                 }
                 .help("蓝：本体 \(humanSize(app.size)) · 橙：数据/缓存 \(humanSize(app.leftoverSize)) · 合计 \(humanSize(app.size + app.leftoverSize))")
+                }
                 Text(humanSize(totalFootprint))
                     .font(T.Font.bodyMedium.weight(.semibold)).monospacedDigit().foregroundStyle(T.text1)
                     .frame(width: 70, alignment: .trailing)
@@ -413,6 +422,7 @@ extension ContentView {
             }
             .frame(width: 82, alignment: .trailing)
         }
+        .lineLimit(1)
         .padding(.horizontal, 6).padding(.vertical, 5)
         .background(isOpen ? T.accent.opacity(0.08) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))

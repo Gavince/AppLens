@@ -84,6 +84,7 @@ final class UIState: ObservableObject {
     @Published var confirmResetApp: Bool = false
     @Published var confirmAllCacheCleanup: Bool = false
     @Published var compareStorageWeek = false
+    @Published var workbenchOpen = false
     @Published var cleanupPreview: CleanupPreview?
     @Published var showCleanupHistory: Bool = false
     @Published var showCommandPalette: Bool = false
@@ -377,6 +378,20 @@ struct ContentView: View {
                     .background(LensChrome(fallback:T.cardFill.opacity(0.75)))
                     Divider()
                 }
+                if currentSection == .storage || currentSection == .environment {
+                    HStack {
+                        Button { ui.workbenchOpen.toggle() } label: {
+                            Label(ui.workbenchOpen ? "返回" : (currentSection == .storage ? "智能清理中心" : "AI 工具、MCP 与 Skills"),
+                                  systemImage: ui.workbenchOpen ? "chevron.left" : (currentSection == .storage ? "sparkles" : "puzzlepiece.extension"))
+                        }
+                        Spacer()
+                    }.padding(.horizontal, 16).padding(.vertical, 6)
+                }
+                if ui.workbenchOpen && currentSection == .storage {
+                    CleaningDesk(inv: inv, cache: previewDevCacheCleanup, projects: previewProjectsCleanup, leftovers: previewOrphanCleanup)
+                } else if ui.workbenchOpen && currentSection == .environment {
+                    ToolDesk()
+                } else {
                 HSplitView {
                     contentArea
                         .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -388,7 +403,9 @@ struct ContentView: View {
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
+                }
             }
+            .onChange(of: ui.viewMode) { _, _ in ui.workbenchOpen = false }
             .background(LensBackdrop().ignoresSafeArea())
             .animation(.snappy(duration: 0.22), value: shouldShowRail)
             .toolbar { toolbar }

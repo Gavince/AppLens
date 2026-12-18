@@ -11,6 +11,7 @@ struct UsageRank: Identifiable {
                       cost:(String,TokenCounts) -> ClosedRange<Double>?) -> [UsageRank] {
         let buckets = Dictionary(grouping:events) { event -> String in
             switch group {
+            case "会话": return event.tool + "\u{0}" + event.session
             case "模型": return event.model.isEmpty ? "未知模型" : event.model
             case "工作目录": return event.cwd.isEmpty ? "未知目录" : event.cwd
             default: return event.tool
@@ -46,8 +47,51 @@ struct UsageRank: Identifiable {
     }
 }
 
-struct UsageComposition: View {
+struct LinkedComposition: View {
+    let snapshot: UsageSnapshot
+    let range: String
+    @Binding var pinned: Int?
+    @Binding var group: String
+    let notation: TokenNotation
+    let openProject: (String) -> Void
+    let openTool: (UsageTool) -> Void
+
+    private struct Selection: Equatable {
+        let key: UsageSnapshot.Key
+        let index: Int?
+    }
+    private final class Detail: ObservableObject {
+        @Published var result: (Selection,[UsageRank])?
+    }
+    @StateObject private var detail = Detail()
+
+    var body: some View {
+        let bins = snapshot.trend?.bins ?? []
+        let bin = pinned.flatMap { bins.indices.contains($0) ? bins[$0] : nil }
+        let selection = Selection(key:snapshot.key,index:pinned)
+        let rows = bin == nil ? snapshot.rows : (detail.result?.0 == selection ? detail.result?.1 : nil)
+        return UsageComposition(range:range,bin:bin,pinned:$pinned,rows:rows ?? [],loading:rows == nil,
+                                group:$group,notation:notation,openProject:openProject,openTool:openTool)
+            .task(id:selection) {
+                guard let bin else { detail.result = nil; return }
+                let prices = selection.key.prices
+                let result = await Task.detached(priority:.userInitiated) {
+                    UsageRank.group(bin.events,by:selection.key.group,prices:prices) {
+                        TokenStore.cost($0,$1,prices:prices)
+                    }
+                }.value
+                if !Task.isCancelled { detail.result = (selection,result) }
+            }
+    }
+}
+
+private struct UsageComposition: View {
+    let range: String
+    let bin: TokenTrend.Bin?
+    @Binding var pinned: Int?
+
     let rows: [UsageRank]
+    let loading: Bool
     @Binding var group: String
     let notation: TokenNotation
     let openProject: (String) -> Void
@@ -59,7 +103,7 @@ struct UsageComposition: View {
         @Published var expanded: String?
     }
     @StateObject private var options = Options()
-    private let dimensions = ["工具与 API","模型","工作目录"]
+    private let dimensions = ["工具与 API","模型","工作目录","会话"]
 
     private func identity(_ name:String) -> AccountIdentity? {
         guard group == dimensions[0] else { return nil }
@@ -99,16 +143,28 @@ struct UsageComposition: View {
         let rest = ordered.dropFirst(visible.count).reduce(0) { $0 + $1.tokens }
         return SurfaceCard(padding:16) {
             VStack(alignment:.leading,spacing:11) {
-                CardHeader("用量构成",icon:"chart.bar.xaxis") {
+                CardHeader("用量构成 · " + (bin?.label ?? range),icon:"chart.bar.xaxis") {
                     Picker("对比维度",selection:$group) {
                         ForEach(dimensions,id:\.self) { Text($0).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width:280)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width:310)
                 }
+                if let bin {
+                    HStack {
+                        Text("全部 Token · " + notation.display(bin.total)).monospacedDigit().help(bin.total.formatted())
+                        Spacer()
+                        Button("恢复" + range + " ×") { pinned = nil }.buttonStyle(.link)
+                    }.font(.callout)
+                }
+                if loading {
+                    ProgressView().controlSize(.small)
+                } else if rows.isEmpty {
+                    Text("该时段暂无用量记录").foregroundStyle(.secondary)
+                } else {
                 GeometryReader { geo in
                     HStack(spacing:0) {
                         ForEach(visible) { row in
                             tint(row.id).frame(width:geo.size.width * CGFloat(row.tokens)/CGFloat(total))
-                                .help(row.id + " · " + row.tokens.formatted() + " tokens")
+                                .help((group == "会话" ? sessionTitle(row) : row.id) + " · " + row.tokens.formatted() + " tokens")
                         }
                         if rest > 0 {
                             Color.secondary.opacity(0.35).frame(width:geo.size.width * CGFloat(rest)/CGFloat(total))
@@ -138,14 +194,24 @@ struct UsageComposition: View {
                     }.font(.caption)
                 }
             }
+                }
+        }.onChange(of:pinned) {
+            options.showAll = false
+            options.expanded = nil
         }.onChange(of:group) { _,_ in
             options.showAll = false
             options.expanded = nil
         }
     }
 
+    private func sessionTitle(_ row:UsageRank) -> String {
+        guard let event = row.events.first else { return "未知会话" }
+        return event.tool + " · " + (event.session.isEmpty ? "未知会话" : String(event.session.suffix(12)))
+    }
+
     @ViewBuilder private func entry(_ row:UsageRank,total:Int) -> some View {
         let expanded = options.expanded == row.id
+        let title = group == "会话" ? sessionTitle(row) : row.id
         Button {
             options.expanded = expanded ? nil : row.id
         } label: {
@@ -153,7 +219,7 @@ struct UsageComposition: View {
                 Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary).frame(width:12)
                 Circle().fill(tint(row.id)).frame(width:8,height:8)
                 if let app = identity(row.id) { app.icon(size:20) }
-                Text(row.id).lineLimit(1).truncationMode(.middle).help(row.id)
+                Text(title).lineLimit(1).truncationMode(.middle).help(title)
                 Spacer()
                 Text(notation.display(row.tokens)).frame(width:116,alignment:.trailing).help(row.tokens.formatted())
                 Text((Double(row.tokens)/Double(total)).formatted(.percent.precision(.fractionLength(1))))

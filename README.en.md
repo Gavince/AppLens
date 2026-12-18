@@ -1,20 +1,16 @@
-# MacLens · 应用透视
+# MacLens
 
 [简体中文](README.md) · **English**
 
-**MacLens helps AI developers understand their Mac and manage its resources.**
+**Know your Mac. Track your AI. Control your costs.**
 
-## Product definition
+MacLens brings Mac resource monitoring and AI cost management into one window for AI developers.
 
-MacLens is built around five questions.
+## Key features
 
-1. **What do I have?** Hardware, software, development environments and models.
-2. **Where is it?** Files, projects, datasets and installation paths.
-3. **What’s using my resources?** Processes, services, models and their memory use.
-4. **Why am I running into problems?** Growing disk usage, memory pressure and unusual resource use.
-5. **What can I do about it?** Locate files, free up resources, uninstall software and optimize my setup.
-
-Training is one of many ways to use MacLens.
+- **Know your Mac.** Find memory-intensive processes, growing project folders, and developer caches you can clean up.
+- **Track your AI.** Explore token usage by tool, model, or working directory. Check remaining subscription quotas and reset times.
+- **Control your costs.** Compare estimated API costs by model and project, and see what share of tokens has pricing data. Estimates may differ from your actual bill.
 
 Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
