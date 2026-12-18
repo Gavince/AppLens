@@ -91,7 +91,7 @@ final class TokenStore: ObservableObject {
                         self.importStatus += "。请选含模型、时间、请求 ID 和用量的 API 响应 JSON / JSONL。"
                     } else if self.pendingImport {
                         let start = self.period.start()
-                        if !imported.events.contains(where: { $0.date >= (self.rangeActive ? self.from : start) && $0.date <= self.endDate(Date()) }) { self.rangeActive = false; self.period = .all }
+                        if !imported.events.contains(where: { $0.date >= (self.rangeActive ? Calendar.current.startOfDay(for:self.from) : start) && $0.date <= self.endDate(Date()) }) { self.rangeActive = false; self.period = .all }
                         self.importRevision += 1
                     }
                 }
@@ -125,6 +125,9 @@ final class TokenStore: ObservableObject {
         priceKey = ""
     }
     func cost(_ key: String, _ counts: TokenCounts) -> ClosedRange<Double>? {
+        Self.cost(key,counts,prices:prices)
+    }
+    static func cost(_ key:String,_ counts:TokenCounts,prices:[String:[String]]) -> ClosedRange<Double>? {
         guard !key.hasSuffix(" · 未知模型") else { return nil }
         if prices[key] == nil {
             return APIProvider.estimate(key.components(separatedBy:" · ").last ?? "", counts)
@@ -133,24 +136,34 @@ final class TokenStore: ObservableObject {
         guard rates.allSatisfy({ $0.isFinite && $0 >= 0 }), let value = counts.cost(rates), value.isFinite else { return nil }
         return value...value
     }
+    private var todayCache: (revision:Date,start:Date,count:Int)?
     var today: Int {
+        guard let ledger else { return 0 }
         let start = TokenLedger.Period.today.start()
-        return ledger?.events.reduce(0) { $0 + ($1.date >= start ? $1.counts.total : 0) } ?? 0
+        if let cache = todayCache, cache.revision == ledger.updated, cache.start == start { return cache.count }
+        let count = ledger.events.reduce(0) { $0 + ($1.date >= start ? $1.counts.total : 0) }
+        todayCache = (ledger.updated,start,count)
+        return count
     }
 }
 
 struct UsagePanel: View {
     private final class Controls: ObservableObject {
+        @Published var snapshot: UsageSnapshot?
         @Published var pricing = false
         @Published var dates = false
+        @Published var quotas = false
+        @Published var annual = false
     }
     @StateObject private var controls = Controls()
     @ObservedObject var store: TokenStore
+    @Binding var overviewPrivacy: Bool
     let openProject:(String)->Void
     let query: String
     let project: String?
     let page: LensPage
     let navigate: (LensPage) -> Void
+    var openRecap: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceTrendMotion
     @AppStorage("tokenNotation") private var notation = TokenNotation.compact
     @AppStorage("codexQuotaEnabled") private var codexEnabled = false
@@ -163,25 +176,18 @@ struct UsagePanel: View {
         (project.map { event.belongs(to:$0) } ?? true) &&
         (query.isEmpty || event.priceKey.localizedCaseInsensitiveContains(query) || APIProvider.identify(event.model)?.rawValue.localizedCaseInsensitiveContains(query) == true || event.cwd.localizedCaseInsensitiveContains(query))
     }
-    private func matching(at now: Date) -> [TokenEvent] {
-        let start = store.rangeActive ? Calendar.current.startOfDay(for:store.from) : store.period.start(now)
-        let end = store.endDate(now)
-        return store.ledger?.events.filter { $0.date >= start && $0.date <= end && matches($0) } ?? []
-    }
-    private func insights(_ events:[TokenEvent], now:Date) -> UsageInsights? {
-        guard page == .usage, !events.isEmpty else { return nil }
-        var previous = 0
-        if !store.rangeActive, let interval = UsageInsights.previous(store.period,now:now) {
-            for event in store.ledger?.events ?? [] where event.date >= interval.start && event.date < interval.end && matches(event) {
-                previous += event.counts.total
-            }
-        }
-        return UsageInsights(events:events,period:store.rangeActive ? .all : store.period,previous:previous,prices:store.prices,cost:store.cost)
-    }
     var body: some View {
         Group {
-            if page == .accounts {
-                AccountManagement(navigate:navigate,store:store)
+            if page == .accounts && overviewPrivacy {
+                ContentUnavailableView {
+                    Label("账户信息已隐藏",systemImage:"eye.slash")
+                } description: {
+                    Text("隐私模式已覆盖 Token 管理的所有页面。")
+                } actions: {
+                    Button("关闭隐私模式并查看账户") { overviewPrivacy = false }
+                }
+            } else if page == .accounts {
+                AccountManagement(query:query,navigate:navigate,store:store)
             } else {
                 statistics
             }
@@ -194,12 +200,17 @@ struct UsagePanel: View {
 
     private var statistics: some View {
         let now = Date()
-        let filtered = (models && store.group == "可用模型") ? [] : matching(at:now)
-        let overview = insights(filtered,now:now)
-        let exportRows = tools ? filtered.filter{$0.tool == store.tool.rawValue} : filtered
+        let privacy = overviewPrivacy
+        let key = UsageSnapshot.Key(revision:store.ledger?.updated,day:Calendar.current.startOfDay(for:now),
+            period:store.period,from:store.rangeActive ? store.from : nil,to:store.rangeActive ? store.to : nil,
+            query:query,project:project,overview:page == .usage,group:store.overviewGroup,prices:store.prices)
+        let snapshot = controls.snapshot?.key.sameFilters(as:key) == true ? controls.snapshot : nil
+        let filtered = snapshot?.filtered ?? []
+        let overview = snapshot?.info
+        let exportRows = snapshot?.key != key ? [] : (tools ? filtered.filter{$0.tool == store.tool.rawValue} : filtered)
         return VStack(spacing:0) {
             HStack {
-                if !models || store.group != "可用模型" {
+                Group {
                     if store.rangeActive {
                         Button(store.from.formatted(date:.numeric,time:.omitted) + " – " + store.to.formatted(date:.numeric,time:.omitted) + " ×") { store.rangeActive = false }
                     } else {
@@ -214,58 +225,86 @@ struct UsagePanel: View {
                             Button("查看所选日期") { store.rangeActive = true; controls.dates = false }
                         }.padding()
                     }
-                    Button { UsageExport.save(exportRows) } label: { Image(systemName:"square.and.arrow.up") }.disabled(exportRows.isEmpty).help("导出筛选后的 CSV")
+                    if page != .usage && !privacy { Button { UsageExport.save(exportRows) } label: { Image(systemName:"square.and.arrow.up") }.disabled(exportRows.isEmpty).help("导出筛选后的 CSV") }
                 }
                 Spacer()
-                if !models || store.group != "可用模型" {
+                Group {
                     Picker("数字格式",selection:$notation) {
                         ForEach(TokenNotation.allCases,id:\.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().frame(width:108).help("简写采用千 K、百万 M、十亿 B。悬停查看完整 Token 数。")
                 }
                 if store.scanning { ProgressView().controlSize(.small) }
-                if page == .usage {
-                    Button("导入 API") { store.chooseImports() }.disabled(store.scanning)
+                Group {
+                    Button {
+                        controls.pricing = false
+                        overviewPrivacy.toggle()
+                    } label: {
+                        Label(privacy ? "隐私中" : "隐私",systemImage:privacy ? "eye.slash.fill" : "eye")
+                    }.help("隐藏 Token 管理全部页面中的账户、金额、路径与会话，暂停导出")
+                    if page == .usage { Menu("更多") {
+                        Button("周报卡片",action:openRecap)
+                        Button("导出筛选后的 CSV") { UsageExport.save(exportRows) }.disabled(exportRows.isEmpty)
+                        Button("导入 API") { store.chooseImports() }.disabled(store.scanning)
+                    }.disabled(privacy).fixedSize() }
                 }
-                if !models || store.group != "可用模型" {
-                    if let updated = store.ledger?.updated {
+                Group {
+                    if let updated = snapshot?.key.revision {
                         Text("更新于 " + updated.formatted(date:.omitted,time:.shortened))
                             .font(T.Font.caption).foregroundStyle(T.text3).monospacedDigit()
                             .help("点击窗口右上角刷新按钮或按 ⌘R 重新扫描")
                     }
                 }
             }.padding(.horizontal,T.Space.page).padding(.vertical,10)
+                .background(LensChrome(fallback:.clear))
             if models {
                 Picker("模型范围", selection:$store.group) {
-                    ForEach(["已用模型","模型系列","可用模型"],id:\.self) { Text($0) }
+                    ForEach(["已用模型","模型系列"],id:\.self) { Text($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:380).padding(.bottom,10)
             }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     if page == .usage {
-                        topMonitorRow
-                        if !store.importStatus.isEmpty { Text(store.importStatus).font(.caption).foregroundStyle(T.text2) }
+                        if !privacy {
+                            DisclosureGroup(isExpanded:$controls.quotas) {
+                                topMonitorRow.padding(.top,6)
+                                accountOverview
+                            } label: {
+                                Label("订阅额度、余额与重置预告",systemImage:"gauge.with.dots.needle.50percent").font(.callout.weight(.medium))
+                                QuotaPreview(codex:codexEnabled,agy:agyEnabled)
+                            }
+                        }
+                        if !privacy && !store.importStatus.isEmpty { Text(store.importStatus).font(.caption).foregroundStyle(T.text2) }
                         if let overview {
-                            UsageHeadline(info:overview,period:store.rangeActive ? "所选日期" : store.period.rawValue) { controls.pricing = true }
+                            UsageHeadline(info:overview,period:store.rangeActive ? "所选日期" : store.period.rawValue,editPrices:{ controls.pricing = true },privacy:privacy)
                                 .popover(isPresented:$controls.pricing) { PriceEditor(store:store,info:overview,expanded:true).padding().frame(width:510) }
                             ZStack {
-                                TokenTrendChart(data:TokenTrend(filtered,period:store.rangeActive ? .all : store.period,customStart:store.rangeActive ? store.from : nil,now:store.endDate(now)),notation:notation)
-                                    .id("\(store.period)-\(store.rangeActive)-\(store.from)-\(store.to)-\(query)-\(project ?? "")").transition(.opacity)
+                                if let trend = snapshot?.trend { TokenTrendChart(data:trend,notation:notation,store:store,privacy:privacy)
+                                    .id(privacy)
+                                    .id("\(store.period)-\(store.rangeActive)-\(store.from)-\(store.to)-\(query)-\(project ?? "")").transition(.opacity) }
                             }.animation(reduceTrendMotion ? nil : .easeOut(duration:0.16),value:store.period)
                         }
-                        if let l = store.ledger {
-                            UsageActivity(events:filtered,ledger:l)
-                        }
                     }
-                    if models && store.group == "可用模型" {
-                        AvailableModels(query:query) { navigate(.accounts) }
-                    } else if let ledger = store.ledger {
-                        if let project { Text(project).font(.caption).textSelection(.enabled) }
+                    if store.ledger != nil && snapshot == nil {
+                        ProgressView("正在汇总用量…")
+                    } else if let ledger = store.ledger, let snapshot {
+                        if privacy && !query.isEmpty { Text("已应用搜索筛选 · 内容已隐藏").font(.caption).foregroundStyle(.secondary) }
+                        if !privacy, let project { Text(project).font(.caption).textSelection(.enabled) }
                         if tools { toolDetails(ledger,events:filtered) }
                         else if filtered.isEmpty { Text("所选范围内没有匹配的用量记录").font(.headline) }
-                        else if models { ModelComparison(events:filtered,family:store.group == "模型系列",store:store) }
-                        else { summary(filtered, overview:overview) }
-                        if page == .usage { accountOverview; DisclosureGroup("数据来源与导入管理") { sources(ledger) } }
+                        else if models { ModelComparison(events:filtered,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
+                        else if !privacy { summary(snapshot.rows) }
+                        if page == .usage {
+                            PeriodActivity(events:snapshot.activity,ledger:ledger,store:store,now:now)
+                            if !store.rangeActive && store.period == .all {
+                                AnnualActivity(events:filtered,store:store,revision:snapshot.key.revision ?? ledger.updated,query:query,project:project,privacy:privacy).id(privacy)
+                            } else {
+                                DisclosureGroup("年度活动 · 独立于顶部时间范围",isExpanded:$controls.annual) {
+                                    if controls.annual { AnnualActivity(events:ledger.events.filter(matches),store:store,revision:ledger.updated,query:query,project:project,privacy:privacy).id(privacy) }
+                                }
+                            }
+                        }
+
                     } else if store.scanning {
                         ProgressView("正在读取本机用量记录…")
                     } else {
@@ -279,6 +318,19 @@ struct UsagePanel: View {
                     }
                 }.padding(T.Space.page).frame(maxWidth:.infinity,alignment:.leading)
             }.id(page)
+        }.task(id:key) {
+            guard let ledger = store.ledger else { controls.snapshot = nil; return }
+            guard controls.snapshot?.key != key else { return }
+            if controls.snapshot?.key.query != key.query && !key.query.isEmpty {
+                try? await Task.sleep(nanoseconds:150_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let end = store.endDate(now)
+            let job = Task.detached(priority:.userInitiated) {
+                UsageSnapshot(key:key,events:ledger.events,now:now,end:end)
+            }
+            let result = await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
+            if !Task.isCancelled { controls.snapshot = result }
         }
     }
 
@@ -391,15 +443,19 @@ struct UsagePanel: View {
                 let sessions = Set(rows.map(\.session)).count
                 Text("平均每会话 " + notation.display(rows.reduce(0){$0+$1.counts.total}/max(1,sessions)) + " tokens").foregroundStyle(.secondary)
                 toolMetrics(rows)
-                SurfaceCard(padding:14) {
-                    UsageBreakdown(events:rows,dimensions:tool == .antigravity ? ["会话","模型"] : ["工作目录","会话","模型"],openProject:openProject).id(tool)
+                TokenTrendChart(data:TokenTrend(rows,period:store.rangeActive ? .all : store.period,customStart:store.rangeActive ? store.from : nil,now:store.endDate(Date())),notation:notation,store:store,privacy:overviewPrivacy)
+                    .id(tool)
+                if !overviewPrivacy {
+                    SurfaceCard(padding:14) {
+                        UsageBreakdown(events:rows,dimensions:tool == .antigravity ? ["会话","模型"] : ["工作目录","会话","模型"],openProject:openProject).id(tool)
+                    }
                 }
             }
-            DisclosureGroup("本机日志位置") {
+            if !overviewPrivacy { DisclosureGroup("本机日志位置") {
                 ForEach(tool.roots(home:FileManager.default.homeDirectoryForCurrentUser),id:\.path) { url in
                     Text(url.path).textSelection(.enabled).font(.caption)
                 }
-            }
+            } }
         }
     }
 
@@ -437,49 +493,13 @@ struct UsagePanel: View {
             }
         }
     }
-    private struct Bucket: Identifiable {
-        let id: String
-        let counts: TokenCounts
-    }
-    private func summary(_ events: [TokenEvent], overview: UsageInsights? = nil) -> some View {
-        let total = overview?.counts ?? events.reduce(TokenCounts()) { $0 + $1.counts }
-        let group = store.overviewGroup
-        let grouped = Dictionary(grouping: events) { e in
-            if group == "模型系列" { return TokenEvent.family(e.model) }
-            if group == "工作目录" { return e.cwd.isEmpty ? "未知目录" : e.cwd }
-            return group == "工具与 API" ? e.tool : e.model
-        }
-        let rows = grouped.map { key, values in Bucket(id:key,counts:values.reduce(TokenCounts()) { $0 + $1.counts }) }
-            .sorted { $0.counts.total > $1.counts.total }
-        return VStack(alignment:.leading,spacing:14) {
-                Label((store.rangeActive ? "所选日期" : store.period.rawValue) + "用量分布",systemImage:"chart.bar.xaxis").font(.headline)
-                Picker("对比维度",selection:$store.overviewGroup) {
-                    Text("工具与 API").tag("工具与 API")
-                    Text("工作目录").tag("工作目录")
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:260)
-            LazyVStack(spacing:12) {
-                ForEach(rows) { row in
-                    VStack(spacing:5) {
-                        HStack {
-                            if group == "工具与 API", let tool = UsageTool(rawValue:row.id) {
-                                Button { store.tool = tool; navigate(.tools) } label: {
-                                    Label(row.id,systemImage:"chevron.right")
-                                }.buttonStyle(.link)
-                            } else {
-                                Text(row.id).lineLimit(1).truncationMode(.middle).help(row.id).textSelection(.enabled)
-                            }
-                            Spacer()
-                            tokenNumber(row.counts.total)
-                            Text((Double(row.counts.total)/Double(max(total.total,1))).formatted(.percent.precision(.fractionLength(1))))
-                                .monospacedDigit().foregroundStyle(T.text2).frame(width:62,alignment:.trailing)
-                        }
-                        ProgressView(value:Double(row.counts.total)/Double(max(total.total,1))).tint(group == "工具与 API" ? toolColor(row.id) : T.blue)
-                    }
-                }
-            }
-            if let overview { PriceEditor(store:store,info:overview) }
+    private func summary(_ rows:[UsageRank]) -> some View {
+        return UsageComposition(rows:rows,group:$store.overviewGroup,notation:notation,openProject:openProject) { tool in
+            store.tool = tool
+            navigate(.tools)
         }
     }
+
     private func tokenNumber(_ count:Int) -> some View {
         Text(notation.display(count)).monospacedDigit().fixedSize()
             .help(count.formatted() + " tokens").accessibilityLabel(count.formatted() + " tokens")
@@ -503,45 +523,7 @@ struct UsagePanel: View {
             } else { tokenNumber(value).fontWeight(.medium) }
         }
     }
-    private func sources(_ ledger: TokenLedger) -> some View {
-        VStack(alignment:.leading,spacing:8) {
-            Divider()
-            if !codexEnabled, let date = ledger.quotaDate {
-                Text("Codex 额度快照 · 全局").font(.headline)
-                Text(date.formatted()).foregroundStyle(T.text2)
-                ForEach(ledger.windows.indices,id:\.self) { i in
-                    let w = ledger.windows[i]
-                    let minutes = w.window_minutes ?? 0
-                    let title = minutes == 0 ? "窗口 \(i+1)" : minutes % 60 == 0 ? "\(minutes/60) 小时" : "\(minutes) 分钟"
-                    let reset = w.resets_at.map { Date(timeIntervalSince1970:$0) }
-                    Text(title + " · 已用 " + w.used_percent.formatted() + "%" + (reset.map { ($0 < Date() ? " · 已过重置时间 " : " · 重置 ") + $0.formatted() } ?? ""))
-                }
-                Text("来自最近一次本地记录，可能与账户当前额度不同。").foregroundStyle(T.text2)
-            }
-            if !store.imports.isEmpty {
-                Text("API 导入 · \(store.imports.count) 个文件 · \(ledger.files["API",default:0]) 个独立请求")
-                Text("仅导入文件之间按请求 ID 去重。与工具日志重叠的请求可能重复计入。").foregroundStyle(T.amber)
-                Button("移除全部导入") { store.removeImports() }.disabled(store.scanning)
-            }
-            if !store.includeTools { Button("同时读取 Codex、Claude Code、DeepSeek Harness、Antigravity 和 Grok Build 日志") { store.loadTools() }.disabled(store.scanning) }
-            Text(UsageTool.allCases.map { $0.rawValue + " " + String(ledger.files[$0.rawValue,default:0]) + " 个文件" }.joined(separator:" · "))
-            if ledger.missingZstd { Text("未发现 zstd，已跳过 Harness 压缩日志。").foregroundStyle(T.amber) }
-            Text("仅统计本机可读记录。按本地日期归类，缓存已计入总数。工作目录取自日志，可能与项目根目录不同。").foregroundStyle(T.text2)
-            if ledger.errors + ledger.skipped > 0 {
-                let details = (UsageTool.allCases.map(\.rawValue) + ["API"]).compactMap { name -> String? in
-                    let err = ledger.errorsByTool[name, default: 0]
-                    let skip = ledger.skippedByTool[name, default: 0]
-                    guard err + skip > 0 else { return nil }
-                    var parts = [String]()
-                    if err > 0 { parts.append("失败 \(err)") }
-                    if skip > 0 { parts.append("跳过 \(skip)") }
-                    return "\(name)（" + parts.joined(separator: "，") + "）"
-                }
-                Text("读取失败 \(ledger.errors) 项，跳过 \(ledger.skipped) 条记录" + (details.isEmpty ? "" : " · " + details.joined(separator: " · "))).foregroundStyle(T.amber)
-            }
-            Button("清除内存统计") { store.clear() }.help("保留原始日志和自定义单价，停止自动刷新")
-        }.font(.caption)
-    }
+
 }
 
 private struct PriceEditor: View {
@@ -609,7 +591,7 @@ private extension Array where Element == String {
     subscript(safeRate i: Int) -> String? { indices.contains(i) ? self[i] : nil }
 }
 
-private struct AvailableModels: View {
+struct AvailableModels: View {
     @ObservedObject private var sync = AccountSync.shared
     let query: String
     let manage: () -> Void
@@ -619,7 +601,7 @@ private struct AvailableModels: View {
             Text("按已绑定的 API 密钥列出可访问模型，独立于本机用量和时间范围。").font(.caption).foregroundStyle(T.text2)
             if accounts.isEmpty {
                 Text("尚未绑定模型查询密钥")
-                Button("前往账户管理",action:manage)
+                Button("添加 API 密钥",action:manage)
             }
             ForEach(accounts) { account in
                 let report = sync.reports[account.id]
@@ -640,5 +622,94 @@ private struct AvailableModels: View {
                 Divider()
             }
         }
+    }
+}
+
+private struct QuotaPreview: View {
+    let codex, agy: Bool
+    @ObservedObject private var state = QuotaState.shared
+    @ObservedObject private var gravity = AntigravityState.shared
+    @ObservedObject private var watch = ResetWatch.shared
+    var body: some View {
+        TimelineView(.periodic(from:.now,by:60)) { clock in
+            HStack {
+                if codex, let quota = state.quota {
+                    minimum("Codex",quota.windows.compactMap { w -> (String,Double)? in
+                        if let reset = w.resetsAt, Date(timeIntervalSince1970:reset) <= clock.date { return nil }
+                        return (w.title,(100-w.usedPercent)/100)
+                    })
+                }
+                if agy, let report = gravity.report {
+                    minimum("Antigravity",report.groups.flatMap { group in group.buckets.compactMap { b -> (String,Double)? in
+                        if let reset = b.reset, reset <= clock.date { return nil }
+                        return b.fraction.map { (group.title + " " + b.label,$0) }
+                    } })
+                }
+                ForEach(OfficialReset.Person.watched,id:\.handle) { person in
+                    if watch.failures[person.handle] == nil {
+                        let status = OfficialReset.Forecast.status(watch.latest(person,now:clock.date),now:clock.date)
+                        switch status {
+                        case .timed(let date,let deadline):
+                            Text(person.product + " " + date.formatted(.dateTime.month().day().hour().minute()) + (deadline ? " 前重置" : " 左右重置")).foregroundStyle(.blue)
+                        case .pending: Text(person.product + " 已发预告").foregroundStyle(.blue)
+                        case .running: Text(person.product + " 正在重置").foregroundStyle(.purple)
+                        default: EmptyView()
+                        }
+                    }
+                }
+            }.font(.caption)
+        }.task { await watch.refreshIfDue() }
+    }
+
+    @ViewBuilder private func minimum(_ title:String,_ values:[(String,Double)]) -> some View {
+        if let (label,n) = values.min(by:{ $0.1 < $1.1 }) {
+            Text(title + " · " + label + " 剩余 " + n.formatted(.percent.precision(.fractionLength(0...1))))
+                .foregroundStyle(n <= 0.1 ? Color.red : n <= 0.3 ? Color.orange : Color.secondary)
+        }
+    }
+}
+
+struct UsageSources: View {
+    @ObservedObject var store: TokenStore
+    let ledger: TokenLedger
+    @AppStorage("codexQuotaEnabled") private var codexEnabled = false
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Divider()
+            if !codexEnabled, let date = ledger.quotaDate {
+                Text("Codex 额度快照 · 全局").font(.headline)
+                Text(date.formatted()).foregroundStyle(T.text2)
+                ForEach(ledger.windows.indices,id:\.self) { i in
+                    let w = ledger.windows[i]
+                    let minutes = w.window_minutes ?? 0
+                    let title = minutes == 0 ? "窗口 \(i+1)" : minutes % 60 == 0 ? "\(minutes/60) 小时" : "\(minutes) 分钟"
+                    let reset = w.resets_at.map { Date(timeIntervalSince1970:$0) }
+                    Text(title + " · 已用 " + w.used_percent.formatted() + "%" + (reset.map { ($0 < Date() ? " · 已过重置时间 " : " · 重置 ") + $0.formatted() } ?? ""))
+                }
+                Text("来自最近一次本地记录，可能与账户当前额度不同。").foregroundStyle(T.text2)
+            }
+            if !store.imports.isEmpty {
+                Text("API 导入 · \(store.imports.count) 个文件 · \(ledger.files["API",default:0]) 个独立请求")
+                Text("仅导入文件之间按请求 ID 去重。与工具日志重叠的请求可能重复计入。").foregroundStyle(T.amber)
+                Button("移除全部导入") { store.removeImports() }.disabled(store.scanning)
+            }
+            if !store.includeTools { Button("同时读取 Codex、Claude Code、DeepSeek Harness、Antigravity 和 Grok Build 日志") { store.loadTools() }.disabled(store.scanning) }
+            Text(UsageTool.allCases.map { $0.rawValue + " " + String(ledger.files[$0.rawValue,default:0]) + " 个文件" }.joined(separator:" · "))
+            if ledger.missingZstd { Text("未发现 zstd，已跳过 Harness 压缩日志。").foregroundStyle(T.amber) }
+            Text("仅统计本机可读记录。按本地日期归类，缓存已计入总数。工作目录取自日志，可能与项目根目录不同。").foregroundStyle(T.text2)
+            if ledger.errors + ledger.skipped > 0 {
+                let details = (UsageTool.allCases.map(\.rawValue) + ["API"]).compactMap { name -> String? in
+                    let err = ledger.errorsByTool[name, default: 0]
+                    let skip = ledger.skippedByTool[name, default: 0]
+                    guard err + skip > 0 else { return nil }
+                    var parts = [String]()
+                    if err > 0 { parts.append("失败 \(err)") }
+                    if skip > 0 { parts.append("跳过 \(skip)") }
+                    return "\(name)（" + parts.joined(separator: "，") + "）"
+                }
+                Text("读取失败 \(ledger.errors) 项，跳过 \(ledger.skipped) 条记录" + (details.isEmpty ? "" : " · " + details.joined(separator: " · "))).foregroundStyle(T.amber)
+            }
+            Button("清除内存统计") { store.clear() }.help("保留原始日志和自定义单价，停止自动刷新")
+        }.font(.caption)
     }
 }

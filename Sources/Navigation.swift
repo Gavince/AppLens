@@ -21,7 +21,7 @@ enum LensSection: String, CaseIterable, Identifiable {
         case .mac: return [.mac]
         case .live: return [.processes,.services]
         case .usage: return [.usage,.tools,.modelUsage,.accounts]
-        case .storage: return [.overview,.map,.large]
+        case .storage: return [.overview,.folders,.map,.storageDev,.large,.duplicates]
         case .software: return [.all,.apps,.downloads,.launch,.orphans]
         case .environment: return [.environment]
         case .projects: return [.projects,.assets,.cleanup]
@@ -33,6 +33,7 @@ enum LensSection: String, CaseIterable, Identifiable {
 enum LensPage: String, CaseIterable, Identifiable {
     case mac = "本机透视", processes = "系统与进程", services = "服务与端口", usage = "Token 管理"
     case tools = "开发工具", modelUsage = "模型分析", accounts = "账户管理"
+    case folders = "目录透视", storageDev = "开发与 AI", duplicates = "重复文件"
     case overview = "空间概览", map = "应用体积图", large = "大文件"
     case all = "全部", apps = "已安装", downloads = "安装文件", launch = "启动项", orphans = "卸载残留"
     case environment = "开发环境", projects = "项目透视", assets = "AI 资产", cleanup = "项目瘦身", models = "模型管理"
@@ -43,6 +44,9 @@ enum LensPage: String, CaseIterable, Identifiable {
         case .processes: return .live
         case .services: return .ports
         case .usage,.tools,.modelUsage,.accounts: return .usage
+        case .folders: return .folders
+        case .storageDev: return .storageDev
+        case .duplicates: return .duplicates
         case .overview: return .overview
         case .map: return .map
         case .large: return .largeFiles
@@ -81,13 +85,14 @@ extension ContentView {
     }
 
     func navigate(_ page: LensPage) {
-        if page.mode != .usage || ui.viewMode != .usage || page == .usage { ui.usageProject = nil }
+        if currentSection == .storage && page != currentPage { ui.query = "" }
+        if page.mode != .usage || ui.viewMode != .usage { ui.usageProject = nil }
         ui.usagePage = page.mode == .usage ? page : .usage
         if page.mode == .list {
             ui.softwareFilter = page == .apps ? .apps : page == .downloads ? .downloads : .all
         }
         if page.mode == .workspace { workspace.assets = page == .assets }
-        if page == .overview || page == .usage || page == .mac || !currentSection.pages.contains(page) { ui.query = "" }
+        if page == .overview || page == .mac || !currentSection.pages.contains(page) { ui.query = "" }
         ui.viewMode = page.mode
     }
 
@@ -103,6 +108,31 @@ extension ContentView {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
+                Button {
+                    ui.showCommandPalette = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(T.text2)
+                        Text("快速跳转")
+                            .font(T.Font.bodyMedium)
+                            .foregroundStyle(T.text2)
+                        Spacer()
+                        Text("⌘K")
+                            .font(T.Font.micro)
+                            .foregroundStyle(T.text3)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("k", modifiers: .command)
+                .help("快速跳转页面、项目、模型、应用或端口 (⌘K)")
+
+                Divider().opacity(0.5)
+
                 SettingsLink {
                     HStack(spacing: 8) {
                         Image(systemName: "gearshape")
@@ -117,7 +147,7 @@ extension ContentView {
                             .foregroundStyle(T.text3)
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 9)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -145,12 +175,30 @@ extension ContentView {
     @ViewBuilder var pageNavigation: some View {
         let section = currentSection
         if section.pages.count > 1 {
-            Picker(section.rawValue, selection: Binding(get: { currentPage }, set: navigate)) {
-                ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+            let binding = Binding(get: { currentPage }, set: navigate)
+            if section.pages.count > 4 {
+                ViewThatFits(in: .horizontal) {
+                    Picker(section.rawValue, selection: binding) {
+                        ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    Picker(section.rawValue, selection: binding) {
+                        ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+            } else {
+                Picker(section.rawValue, selection: binding) {
+                    ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
         }
     }
 }

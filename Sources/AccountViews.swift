@@ -68,6 +68,7 @@ private final class LinkForm:ObservableObject {
 }
 
 struct AccountManagement:View {
+    var query: String = ""
     let navigate: (LensPage) -> Void
     @ObservedObject var store:TokenStore
     @ObservedObject var sync = AccountSync.shared
@@ -110,23 +111,27 @@ struct AccountManagement:View {
 
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Toggle("自动同步",isOn:$sync.enabled).toggleStyle(.switch)
-                Picker("间隔",selection:$sync.minutes) {
-                    ForEach([5,15,30,60],id:\.self) { Text("\($0) 分钟") }
-                }.frame(width:140).disabled(!sync.enabled)
-                Spacer()
-                Toggle("余额或额度不足时通知",isOn:$sync.alerts)
+        VStack(alignment:.leading,spacing:14) {
+            SurfaceCard(padding:10) {
+                HStack(spacing:12) {
+                    Picker("接入方式",selection:$form.section) {
+                        Text("工具账户").tag(0)
+                        Text("API 密钥").tag(1)
+                        Text("导入文件").tag(2)
+                        Text("可用模型").tag(3)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                    .frame(maxWidth:355)
+                    Spacer()
+                    Toggle("自动同步",isOn:$sync.enabled).toggleStyle(.switch).controlSize(.small)
+                    Picker("间隔",selection:$sync.minutes) {
+                        ForEach([5,15,30,60],id:\.self) { Text("\($0) 分钟") }
+                    }.labelsHidden().frame(width:92).disabled(!sync.enabled).controlSize(.small)
+                    Divider().frame(height:16)
+                    Toggle("低额提醒",isOn:$sync.alerts).controlSize(.small)
+                }
             }
-            Picker("接入方式",selection:$form.section) {
-                Text("工具账户").tag(0)
-                Text("API 密钥").tag(1)
-                Text("导入文件").tag(2)
-            }.pickerStyle(.segmented).labelsHidden()
             if form.section == 0 {
-                Label("额度来自工具当前账号，历史用量来自本机日志。切换账号请在对应工具中操作。", systemImage:"lock.shield")
-                    .font(.callout).foregroundStyle(T.text2)
                 AccountBrowser(choices:localChoices,selection:$form.localID) {
                     VStack(alignment:.leading,spacing:0) {
                         localPanel(.codex) { CodexQuotaView(managing:true) }
@@ -143,25 +148,60 @@ struct AccountManagement:View {
                             }
                         }
                         localPanel(.gemini) {
-                            HStack {
-                                AccountIdentity.gemini.heading("Gemini",detail:"仅官网查看，未接入本机账号")
-                                Spacer()
-                                Link("项目限额 ↗",destination:URL(string:"https://aistudio.google.com/rate-limit")!)
+                            VStack(alignment:.leading,spacing:12) {
+                                HStack {
+                                    AccountIdentity.gemini.heading("Gemini",detail:"通过 Google AI Studio 管理项目限额与 API 密钥")
+                                    Spacer()
+                                    Link("项目限额 ↗",destination:URL(string:"https://aistudio.google.com/rate-limit")!)
+                                    Link("用量控制台 ↗",destination:URL(string:"https://aistudio.google.com/usage")!)
+                                }
+                                Divider()
+                                HStack(spacing:16) {
+                                    Label("本机 CLI 额度：暂不支持", systemImage:"minus.circle").foregroundStyle(T.text2)
+                                    Label("API 密钥模型列表：支持", systemImage:"checkmark.circle.fill").foregroundStyle(T.green)
+                                    Label("JSON / JSONL 导入：支持", systemImage:"checkmark.circle.fill").foregroundStyle(T.green)
+                                }.font(T.Font.caption)
+                                HStack(spacing:10) {
+                                    Button("绑定 Gemini API 密钥") {
+                                        store.vendor = .gemini
+                                        form.apiID = "add"
+                                        form.section = 1
+                                    }.buttonStyle(PrimaryButtonStyle())
+                                    Button("导入 Gemini 响应文件…") {
+                                        form.section = 2
+                                    }.buttonStyle(GhostButtonStyle())
+                                }
                             }
                         }
                     }
                 }.onPreferenceChange(LocalAccountLabels.self) { form.labels = $0 }
-            } else if form.section == 2 {
-                Text("API 用量支持 DeepSeek、Grok 和 Gemini 的 JSON 或 JSONL 响应。充值流水使用单独的 CSV 文件。").font(.caption).foregroundStyle(T.text2)
-                HStack {
-                    Button("导入 API 用量…") { store.chooseImports() }.disabled(store.scanning)
-                    Button("导入充值 CSV…") {
-                        if let result = RechargeSummary.choose() { form.csvResult = result }
+            } else if form.section == 3 {
+                ScrollView {
+                    SurfaceCard(padding:16) {
+                        AvailableModels(query:query) { form.section = 1 }
                     }
-                    Text("文件统计无需绑定密钥").font(.caption).foregroundStyle(T.text2)
                 }
-                if !store.importStatus.isEmpty { Text(store.importStatus).font(.caption) }
-                if !form.csvResult.isEmpty { Text("充值文件 · " + form.csvResult).font(.caption) }
+            } else if form.section == 2 {
+                SurfaceCard(padding:18) {
+                    VStack(alignment:.leading,spacing:12) {
+                        CardHeader("手动导入用量与充值流水", icon:"square.and.arrow.down", color:T.blue)
+                        Text("API 用量支持 DeepSeek、Grok 和 Gemini 的 JSON 或 JSONL 响应（单文件 ≤ 64 MiB）。充值流水使用单独的 CSV 文件，文件统计无需绑定密钥。")
+                            .font(T.Font.caption).foregroundStyle(T.text2)
+                        HStack(spacing:10) {
+                            Button("导入 API 用量…") { store.chooseImports() }
+                                .buttonStyle(PrimaryButtonStyle()).disabled(store.scanning)
+                            Button("导入充值 CSV…") {
+                                if let result = RechargeSummary.choose() { form.csvResult = result }
+                            }.buttonStyle(GhostButtonStyle())
+                        }
+                        if !store.importStatus.isEmpty { Text(store.importStatus).font(T.Font.caption) }
+                        if let ledger = store.ledger {
+                            Text("数据来源与导入管理").font(.headline)
+                            UsageSources(store:store,ledger:ledger)
+                        }
+                        if !form.csvResult.isEmpty { Text("充值文件 · " + form.csvResult).font(T.Font.caption) }
+                    }
+                }
                 Spacer()
             } else {
                 AccountBrowser(choices:apiChoices,selection:apiSelection) {

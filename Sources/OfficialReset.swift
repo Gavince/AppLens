@@ -419,7 +419,7 @@ enum OfficialReset {
                     }
                 }
             } catch {
-                errors[person.handle] = "暂时读不到 @\(person.handle) 的公开主页"
+                errors[person.handle] = describe(error)
             }
         }
         let now = Date()
@@ -457,18 +457,53 @@ enum OfficialReset {
         }
     }
 
-    private func page(_ handle: String) async throws -> String {
-        guard let url = URL(string: "https://x.com/\(handle)") else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
-        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 15
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              data.count <= 3_000_000,
-              let html = String(data: data, encoding: .utf8), html.contains("full_text") else {
-            throw URLError(.badServerResponse)
+    private func describe(_ error: Error) -> String {
+        if let issue = error as? VendorAccount.Issue { return issue.reason }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorTimedOut:
+                return "连接 x.com 超时（请检查系统代理）"
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted,
+                 NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet:
+                return "无法连接 x.com（请检查系统代理或网络）"
+            default:
+                break
+            }
         }
-        return html
+        return "暂时无法读取公开主页（请检查代理或稍后重试）"
+    }
+
+    private func page(_ handle: String) async throws -> String {
+        let urls = [
+            "https://x.com/\(handle)",
+            "https://syndication.twitter.com/srv/timeline-profile/screen-name/\(handle)"
+        ].compactMap(URL.init(string:))
+        var lastError: Error = URLError(.badServerResponse)
+        for url in urls {
+            do {
+                var request = URLRequest(url: url)
+                request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", forHTTPHeaderField: "User-Agent")
+                request.timeoutInterval = 12
+                let (data, response) = try await session.data(for: request)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 429 || code == 403 {
+                    lastError = VendorAccount.Issue(reason: "x.com 暂时限流（HTTP \(code)），请稍后重试")
+                    continue
+                }
+                guard code == 200,
+                      data.count <= 3_000_000,
+                      let html = String(data: data, encoding: .utf8),
+                      html.contains("full_text") else {
+                    lastError = VendorAccount.Issue(reason: "公开主页未返回推文内容，请直接打开主页查看")
+                    continue
+                }
+                return html
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 }
 
@@ -480,6 +515,6 @@ private final class StayOnX: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let host = request.url?.host?.lowercased() ?? ""
-        completionHandler(host == "x.com" || host == "twitter.com" || host.hasSuffix(".x.com") ? request : nil)
+        completionHandler(host == "x.com" || host == "twitter.com" || host.hasSuffix(".x.com") || host.hasSuffix(".twitter.com") ? request : nil)
     }
 }

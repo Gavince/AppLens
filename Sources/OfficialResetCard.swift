@@ -58,16 +58,19 @@ struct ResetWatchCard: View {
             HStack(spacing:8) {
                 identity.icon(size:22).accessibilityHidden(true)
                 Text(person.product).font(.headline)
-                Text(failed ? "检测失败" : label).font(.caption.bold())
+                Text(failed ? "暂不可达" : label).font(.caption.bold())
                     .foregroundStyle(failed ? Color.orange : color)
                     .padding(.horizontal,7).padding(.vertical,3)
                     .background((failed ? Color.orange : color).opacity(0.10),in:Capsule())
                 Spacer()
+                if failed, let profileURL = URL(string:"https://x.com/\(person.handle)") {
+                    Link("主页 ↗",destination:profileURL).font(.caption)
+                }
                 if let notice { Link("原文 ↗",destination:notice.link).font(.caption) }
-                else if let url = URL(string:"https://x.com/\(person.handle)") { Link("主页 ↗",destination:url) }
+                else if !failed, let url = URL(string:"https://x.com/\(person.handle)") { Link("主页 ↗",destination:url).font(.caption) }
             }
             HStack {
-                Text(failed && status == .idle ? "无法确认最新预告" : summary)
+                Text(summary)
                     .font(.callout.weight(.semibold))
                 Spacer()
                 if case .timed(let date,let deadline) = status {
@@ -85,8 +88,9 @@ struct ResetWatchCard: View {
                 Text((status == .idle ? "历史公告 · " : "") + person.name + " · " + stamp(notice.date))
                     .font(.caption).foregroundStyle(T.text2)
             }
-            if failed {
-                Text(watch.lastSuccess[person.handle].map { "仅供参考 · 上次成功检测 " + stamp($0) } ?? "尚未成功检测 · 仅供参考")
+            if let reason = watch.failures[person.handle] {
+                let tail = watch.lastSuccess[person.handle].map { " · 上次成功 " + stamp($0) } ?? ""
+                Text(reason + tail)
                     .font(.caption).foregroundStyle(T.amber)
             }
         }

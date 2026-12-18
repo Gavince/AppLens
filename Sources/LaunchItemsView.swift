@@ -112,15 +112,15 @@ extension ContentView {
 
     private var launchTopBar: some View {
         HStack(spacing: 9) {
-            Text("后台启动项").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("后台启动项").font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Text("共 \(inv.launchItems.count) 个 · 运行中 \(inv.launchItems.filter { $0.running }.count) 个")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
+                .font(T.Font.caption).foregroundStyle(T.text3)
             Spacer(minLength: 6)
             if inv.scanningLaunch {
                 ProgressView().controlSize(.mini)
             }
             Button { inv.scanLaunchItems() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
             }
             .buttonStyle(GhostButtonStyle())
             .disabled(inv.scanningLaunch)
@@ -169,19 +169,19 @@ extension ContentView {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(T.Font.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .frame(width: 20, height: 20)
                         .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     Text(title)
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(T.text2)
+                        .font(T.Font.caption.weight(.medium)).foregroundStyle(T.text2)
                 }
                 Text(value)
                     .font(.system(size: 16, weight: .bold)).monospacedDigit()
                     .foregroundStyle(T.text1)
                     .contentTransition(.numericText())
                 Text(subtitle)
-                    .font(.system(size: 10)).foregroundStyle(T.text3)
+                    .font(T.Font.micro).foregroundStyle(T.text3)
                     .lineLimit(1)
             }
         }
@@ -290,7 +290,7 @@ extension ContentView {
                 let iconTint: Color = !item.programExists ? T.red
                     : (item.scope == .userAgent ? T.blue : T.text3)
                 Image(systemName: iconName)
-                    .font(.system(size: 12))
+                    .font(T.Font.bodyMedium)
                     .foregroundStyle(iconTint)
                     .frame(width: 24, height: 24)
                     .background(iconTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -299,7 +299,7 @@ extension ContentView {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
                     Text(linked?.name ?? item.label)
-                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
+                        .font(T.Font.bodyMedium).foregroundStyle(T.text1)
                         .lineLimit(1).truncationMode(.middle)
                     if linked != nil {
                         Text(item.label)
@@ -352,7 +352,7 @@ extension ContentView {
                         NSWorkspace.shared.activateFileViewerSelecting([item.plist])
                     } label: {
                         Image(systemName: "folder")
-                            .font(.system(size: 10.5))
+                            .font(T.Font.micro)
                             .foregroundStyle(T.text2)
                             .frame(width: 22, height: 22)
                             .background(T.layer2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -365,7 +365,7 @@ extension ContentView {
                             trashUserLaunchItem(item)
                         } label: {
                             Image(systemName: "trash")
-                                .font(.system(size: 10.5))
+                                .font(T.Font.micro)
                                 .foregroundStyle(T.red)
                                 .frame(width: 22, height: 22)
                                 .background(T.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -385,7 +385,7 @@ extension ContentView {
 
             HStack(spacing: 5) {
                 Circle().fill(statusColor).frame(width: 6, height: 6)
-                Text(statusText).font(.system(size: 10.5)).foregroundStyle(statusColor)
+                Text(statusText).font(T.Font.micro).foregroundStyle(statusColor)
             }
             .frame(width: 62, alignment: .trailing)
 

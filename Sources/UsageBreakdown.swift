@@ -82,7 +82,8 @@ struct ModelComparison: View {
     let family:Bool
     @ObservedObject var store:TokenStore
     @AppStorage("tokenNotation") private var notation = TokenNotation.compact
-    private let columns = ["Token 总量","非缓存","缓存读取占比","估算 USD"]
+    var privacy = false
+    private var columns: [String] { ["Token 总量","非缓存","缓存读取占比"] + (privacy ? [] : ["估算 USD"]) }
     private struct Row:Identifiable {
         let id:String
         let sources:String
@@ -90,7 +91,7 @@ struct ModelComparison: View {
         let events:[TokenEvent]
         var metrics:[Double] {
             let c = info.counts
-            return [Double(c.total),Double(c.input+c.output),Double(c.read)/Double(max(c.total,1)),info.quotes.isEmpty ? -1 : info.low]
+            return [Double(c.total),Double(c.input+c.output),Double(c.read)/Double(max(c.total,1)),info.quotes.isEmpty ? -1 : info.high]
         }
         var cost:String {
             guard !info.quotes.isEmpty else { return "—" }
@@ -127,8 +128,8 @@ struct ModelComparison: View {
                 ForEach(rows) { row in
                     Divider()
                     DisclosureGroup {
-                        TokenTrendChart(data:TokenTrend(row.events,period:store.rangeActive ? .all : store.period,customStart:store.rangeActive ? store.from : nil,now:store.endDate(Date())),notation:notation)
-                        UsageBreakdown(events:row.events,dimensions:["工具","工作目录","会话"])
+                        TokenTrendChart(data:TokenTrend(row.events,period:store.rangeActive ? .all : store.period,customStart:store.rangeActive ? store.from : nil,now:store.endDate(Date())),notation:notation,store:store,privacy:privacy)
+                        UsageBreakdown(events:row.events,dimensions:privacy ? ["工具"] : ["工具","工作目录","会话"]).id(privacy)
                     } label: {
                         HStack {
                             VStack(alignment:.leading) {
@@ -139,11 +140,11 @@ struct ModelComparison: View {
                             Text(notation.display(row.info.counts.total)).frame(width:100,alignment:.trailing)
                             Text(notation.display(row.info.counts.input + row.info.counts.output)).frame(width:100,alignment:.trailing)
                             Text(row.metrics[2].formatted(.percent.precision(.fractionLength(1)))).frame(width:100,alignment:.trailing)
-                            Text(row.cost).frame(width:150,alignment:.trailing)
+                            if !privacy { Text(row.cost).frame(width:150,alignment:.trailing) }
                         }
                     }
                 }
-                Text("展开查看趋势和来源 · 估算按下限排序，— 表示缺少价格，部分计价仅含已知单价。").font(.caption).foregroundStyle(.secondary)
+                Text(privacy ? "展开查看趋势和工具" : "展开查看趋势和来源 · 估算按上限排序，— 表示缺少价格，部分计价仅含已知单价。").font(.caption).foregroundStyle(.secondary)
             }.monospacedDigit()
         }
     }
@@ -174,40 +175,84 @@ enum UsageExport {
     }
 }
 
-struct UsageActivity: View {
-    let events:[TokenEvent]
-    let ledger:TokenLedger
-    @AppStorage("usageSpike") private var alerts = false
-    var body:some View {
-        VStack(alignment:.leading,spacing:8) {
+struct PeriodActivity: View {
+    let events: [TokenEvent]
+    let ledger: TokenLedger
+    @ObservedObject var store: TokenStore
+    let now: Date
+    @AppStorage("tokenNotation") private var notation = TokenNotation.compact
+
+    var body: some View {
+        let cal = Calendar.current
+        let today = !store.rangeActive && store.period == .today
+        let start = today ? TokenLedger.Period.week.start(now) : store.rangeActive ? cal.startOfDay(for:store.from) : store.period.start(now)
+        let end = store.endDate(now)
+        let span = store.rangeActive || today || store.period != .all ? (cal.dateComponents([.day],from:start,to:cal.startOfDay(for:end)).day ?? 0) : 0
+        return VStack(alignment:.leading,spacing:8) {
             if ledger.errors + ledger.skipped > 0 || ledger.missingZstd {
                 Label("全部来源 · 读取失败 \(ledger.errors) · 跳过 \(ledger.skipped)" + (ledger.missingZstd ? " · 缺少 zstd" : ""),systemImage:"exclamationmark.triangle").foregroundStyle(T.amber)
             }
-            DisclosureGroup("活跃时间热力图与提醒") {
-                let cal = Calendar.current
-                let groups = Dictionary(grouping:events) { (cal.component(.weekday,from:$0.date)+5)%7*24 + cal.component(.hour,from:$0.date) }
-                let totals = groups.mapValues { $0.reduce(0){$0+$1.counts.total} }
-                let peak = Double(max(1,totals.values.max() ?? 0))
-                VStack(alignment:.leading,spacing:4) {
-                    Text("按本机时间汇总 · 颜色越深，累计 Token 越多").foregroundStyle(.secondary)
-                    ForEach(0..<7,id:\.self) { day in
-                        HStack(spacing:4) {
-                            Text(["一","二","三","四","五","六","日"][day])
-                            ForEach(0..<24,id:\.self) { hour in
-                                let total = totals[day*24+hour,default:0]
-                                RoundedRectangle(cornerRadius:3).fill(total == 0 ? Color.secondary.opacity(0.08) : Color.indigo.opacity(0.18+0.82*sqrt(Double(total)/peak)))
-                                    .frame(height:18).help("\(hour) 时 · \(total.formatted()) tokens")
-                                    .accessibilityLabel("周\(day+1) \(hour) 时 \(total) tokens")
-                            }
+            if (today || !events.isEmpty) && (store.rangeActive || store.period != .all) {
+                SurfaceCard(padding:14) {
+                    VStack(alignment:.leading,spacing:10) {
+                        if today || (store.rangeActive ? span != 6 && span < 42 : store.period == .month) {
+                            Label(today ? "近 7 天活跃情况 · 含今日" : "所选时段 · 每日活动",systemImage:"calendar").font(.headline)
+                            calendarGrid(start:start,days:span+1,source:events)
+                        } else {
+                            Label("所选时段 · 星期与小时分布",systemImage:"clock").font(.headline)
+                            hours
                         }
                     }
-                    HStack(spacing:4) {
-                        Text("一").hidden()
-                        ForEach(0..<24,id:\.self) { hour in Text(hour%3 == 0 ? String(hour) : "").frame(maxWidth:.infinity) }
-                    }
-                    Toggle("扫描时提醒今日用量突增（全部来源，至少 1M 且达到昨日同期两倍，每天一次）",isOn:$alerts)
                 }
             }
         }.font(.callout)
+    }
+
+    private func calendarGrid(start:Date,days:Int,source:[TokenEvent]) -> some View {
+        let cal = Calendar.current
+        let daily = Dictionary(grouping:source) { cal.startOfDay(for:$0.date) }.mapValues { $0.reduce(0){$0+$1.counts.total} }
+        let peak = Double(max(1,daily.values.max() ?? 0))
+        let offset = days <= 7 ? 0 : (cal.component(.weekday,from:start)+5)%7
+        let dates = (0..<max(0,days)).compactMap { cal.date(byAdding:.day,value:$0,to:start) }
+        return LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:5),count:7),spacing:5) {
+            if days > 7 {
+                ForEach(["一","二","三","四","五","六","日"],id:\.self) { Text("周"+$0).foregroundStyle(.secondary) }
+            }
+            ForEach(0..<offset,id:\.self) { _ in Color.clear.frame(height:1) }
+            ForEach(dates,id:\.self) { day in
+                let n = daily[day,default:0]
+                let intensity = sqrt(Double(n)/peak)
+                VStack(spacing:2) {
+                    Text(day.formatted(.dateTime.month(.defaultDigits).day())).font(.caption)
+                    Text(notation.display(n)).bold().monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                }.frame(maxWidth:.infinity).padding(.vertical,5)
+                    .background(n == 0 ? Color.secondary.opacity(0.07) : Color.blue.opacity(0.09+0.32*intensity),in:RoundedRectangle(cornerRadius:6))
+                    .help(day.formatted(date:.long,time:.omitted) + " · " + n.formatted() + " tokens")
+            }
+        }
+    }
+
+    private var hours: some View {
+        let cal = Calendar.current
+        let groups = Dictionary(grouping:events) { (cal.component(.weekday,from:$0.date)+5)%7*24 + cal.component(.hour,from:$0.date) }
+        let totals = groups.mapValues { $0.reduce(0){$0+$1.counts.total} }
+        let peak = Double(max(1,totals.values.max() ?? 0))
+        return VStack(alignment:.leading,spacing:4) {
+            ForEach(0..<7,id:\.self) { day in
+                HStack(spacing:4) {
+                    Text(["一","二","三","四","五","六","日"][day])
+                    ForEach(0..<24,id:\.self) { hour in
+                        let total = totals[day*24+hour,default:0]
+                        RoundedRectangle(cornerRadius:3).fill(total == 0 ? Color.secondary.opacity(0.08) : Color.blue.opacity(0.18+0.82*sqrt(Double(total)/peak)))
+                            .frame(height:16).help("\(hour) 时 · \(total.formatted()) tokens")
+                            .accessibilityLabel("周\(day+1) \(hour) 时 \(total) tokens")
+                    }
+                }
+            }
+            HStack(spacing:4) {
+                Text("一").hidden()
+                ForEach(0..<24,id:\.self) { hour in Text(hour%3 == 0 ? String(hour) : "").frame(maxWidth:.infinity) }
+            }
+        }
     }
 }

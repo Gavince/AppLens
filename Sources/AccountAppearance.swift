@@ -96,19 +96,11 @@ struct AccountPanel<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) { content }
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).padding(.leading, 4)
-            .background {
-                T.layer2
-                LinearGradient(colors: [identity.color.opacity(0.095), identity.color.opacity(0.018)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-
-            }
-            .overlay(alignment: .leading) { Rectangle().fill(identity.color).frame(width: 4) }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(identity.color.opacity(0.34)) }
+        SurfaceCard(padding: 18) {
+            VStack(alignment: .leading, spacing: 12) { content }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -147,28 +139,57 @@ struct AccountBrowser<Content: View>: View {
                     }.frame(maxWidth:.infinity)
                 } else {
                     ScrollView {
-                        VStack(spacing:6) {
-                            ForEach(choices) { item in
-                                let selected = item.id == selection
-                                let color = item.identity?.color ?? Color.accentColor
-                                Button { selection = item.id } label: {
-                                    HStack(spacing:4) {
-                                        if let identity = item.identity {
-                                            identity.heading(item.name, detail:item.detail)
-                                        } else {
-                                            Label(item.name,systemImage:"plus.circle.fill").foregroundStyle(Color.accentColor)
-                                        }
-                                        Spacer(minLength:0)
-                                        if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(color) }
+                        SurfaceCard(padding: 6) {
+                            VStack(spacing: 2) {
+                                ForEach(Array(choices.enumerated()), id: \.element.id) { idx, item in
+                                    let selected = item.id == selection
+                                    let connected = item.detail.contains("已连接") || item.detail.contains("已登录") || item.detail.contains("@") || item.detail.contains("· #") || (!item.detail.contains("未接入") && !item.detail.contains("等待") && !item.detail.contains("官网") && !item.detail.contains("API 密钥") && !item.detail.contains("失败"))
+                                    if idx > 0 {
+                                        Divider().padding(.leading, 46).opacity(0.45)
                                     }
-                                    .padding(10).frame(maxWidth:.infinity,alignment:.leading)
-                                    .background(color.opacity(selected ? 0.16 : 0.035),in:RoundedRectangle(cornerRadius:10))
-                                    .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(selected ? color : T.border1,lineWidth:selected ? 1.5 : 1) }
-                                    .contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                                    Button { selection = item.id } label: {
+                                        HStack(spacing: 10) {
+                                            if let identity = item.identity {
+                                                identity.icon(size: 28)
+                                                VStack(alignment: .leading, spacing: 1.5) {
+                                                    Text(item.name)
+                                                        .font(T.Font.bodyMedium.weight(selected ? .semibold : .medium))
+                                                        .foregroundStyle(selected ? Color.accentColor : T.text1)
+                                                        .lineLimit(1)
+                                                    Text(item.detail)
+                                                        .font(T.Font.caption)
+                                                        .foregroundStyle(T.text2)
+                                                        .lineLimit(1).truncationMode(.middle)
+                                                }
+                                                Spacer(minLength: 0)
+                                                Circle()
+                                                    .fill(item.detail.contains("失败") ? T.amber : (connected ? T.green : T.text3.opacity(0.35)))
+                                                    .frame(width: 7, height: 7)
+                                            } else {
+                                                Image(systemName: "plus.circle.fill")
+                                                    .font(.system(size: 16))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .frame(width: 28, height: 28)
+                                                VStack(alignment: .leading, spacing: 1.5) {
+                                                    Text(item.name).font(T.Font.bodyMedium.weight(.medium)).foregroundStyle(Color.accentColor)
+                                                    Text(item.detail).font(T.Font.caption).foregroundStyle(T.text2)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(selected ? Color.accentColor.opacity(0.11) : Color.clear,
+                                                    in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                }
                             }
-                        }.padding(.trailing,5)
-                    }.frame(width:234)
+                        }
+                        .padding(.bottom, 10)
+                    }.frame(width: 248)
                 }
                 ScrollView {
                     content.padding(.trailing,8).padding(.bottom,10)

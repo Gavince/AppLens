@@ -1,32 +1,43 @@
 import SwiftUI
-import AppKit
 
+enum PortSort: String { case number = "端口", cpu = "CPU", memory = "内存 RSS" }
 enum PortFilter: String, CaseIterable, Identifiable {
-    case all = "全部"
-    case ai = "AI 服务"
-    case local = "仅本机 (localhost)"
-    case exposed = "非回环监听"
-    case known = "常见开发 / AI 服务"
+    case all = "全部", ai = "AI 服务", dev = "开发服务", database = "数据库", system = "系统服务"
+    case local = "仅本机", exposed = "非回环监听"
     var id: String { rawValue }
+    func accepts(_ item: PortItem) -> Bool {
+        switch self {
+        case .all: return true
+        case .local: return item.isLocalOnly
+        case .exposed: return !item.isLocalOnly
+        default: return item.kind.rawValue == rawValue
+        }
+    }
 }
 
 extension ContentView {
+    var serviceProjectPaths: [String] { development.snapshot.index.projects.values.map(\.id) }
+
     var filteredPorts: [PortItem] {
-        var list = inv.ports
-        switch ui.portFilter {
-        case .all:     break
-        case .ai: list = list.filter { $0.service != nil }
-        case .local:   list = list.filter { $0.isLocalOnly }
-        case .exposed: list = list.filter { !$0.isLocalOnly }
-        case .known:   list = list.filter { $0.serviceHint != nil }
+        let q = ui.query.trimmingCharacters(in: .whitespaces)
+        let list = inv.ports.filter { item in
+            guard (!ui.hideSystemServices || !item.systemService), ui.portFilter.accepts(item) else { return false }
+            return q.isEmpty || ([String(item.port), String(item.pid), item.processName, item.verifiedInterface ?? item.serviceHint ?? "",
+                                  item.directory ?? "", item.kind.rawValue] + item.addresses).contains { $0.localizedCaseInsensitiveContains(q) }
         }
-        guard !ui.query.isEmpty else { return list }
-        let q = ui.query.lowercased()
-        return list.filter {
-            String($0.port).contains(q)
-                || $0.processName.lowercased().contains(q)
-                || ($0.serviceHint?.lowercased().contains(q) ?? false)
-                || String($0.pid).contains(q)
+        return list.sorted { lhs, rhs in
+            let a = ui.portAscending ? lhs : rhs
+            let b = ui.portAscending ? rhs : lhs
+            switch ui.portSort {
+            case .cpu:
+                if (lhs.cpu == nil) != (rhs.cpu == nil) { return lhs.cpu != nil }
+                if a.cpu != b.cpu { return (a.cpu ?? 0) < (b.cpu ?? 0) }
+            case .memory:
+                if (lhs.rss == nil) != (rhs.rss == nil) { return lhs.rss != nil }
+                if a.rss != b.rss { return (a.rss ?? 0) < (b.rss ?? 0) }
+            case .number: return (a.port,a.pid) < (b.port,b.pid)
+            }
+            return (lhs.port,lhs.pid) < (rhs.port,rhs.pid)
         }
     }
 
@@ -35,189 +46,148 @@ extension ContentView {
         return filteredPorts.first { $0.id == id }
     }
 
+    func focusPort(_ item: PortItem) {
+        ui.query = ""
+        ui.portFilter = .all
+        ui.hideSystemServices = false
+        ui.selectedPortID = item.id
+        if ui.viewMode != .ports { navigate(.services) }
+    }
+
+    private func selectPortFilter(_ filter: PortFilter) {
+        ui.portFilter = filter
+        if filter == .system { ui.hideSystemServices = false }
+        ui.selectedPortID = nil
+    }
+
     var portsArea: some View {
-        VStack(spacing: 0) {
-            portsTopBar
-            Divider().overlay(T.border1)
-            portsSummaryCards
-            Divider().overlay(T.border1)
-            portsFilterBar
-            Divider().overlay(T.border1)
-
-            if filteredPorts.isEmpty {
-                ContentUnavailableView(
-                    inv.scanningPorts ? "正在扫描本地监听端口…" : (inv.ports.isEmpty ? "当前没有监听中的 TCP 端口" : "没有匹配的端口"),
-                    systemImage: "network",
-                    description: Text(inv.ports.isEmpty ? "启动本地开发服务器、数据库或 Ollama 后按 ⌘R 刷新" : "试试搜索端口号或切换筛选条件"))
-            } else {
-                List(filteredPorts) { item in
-                    portRow(item)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+        let rows = filteredPorts
+        let paths = serviceProjectPaths
+        return VStack(spacing: 0) {
+            HStack {
+                if inv.scanningPorts { ProgressView().controlSize(.small) }
+                if inv.portScanFailed {
+                    Text("采集失败 · 保留上次结果").foregroundStyle(T.amber)
+                } else if let time = inv.serviceTimeline.updated {
+                    Text("更新于 " + time.formatted(date: .omitted, time: .standard)).foregroundStyle(T.text2)
+                    if !inv.serviceTimeline.recent.isEmpty {
+                        Text("新增 \(inv.serviceTimeline.recent.count)").foregroundStyle(T.teal)
+                    }
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-            }
-        }
-        .frame(minWidth: 520)
-        .background(T.bgBase)
-    }
-
-    private var portsTopBar: some View {
-        HStack(spacing: 9) {
-            Text("服务与端口").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
-            Text("选择服务查看进程、地址和接口响应")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
-            Spacer()
-            if inv.scanningPorts { ProgressView().controlSize(.mini) }
-            Button { inv.scanPorts() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(GhostButtonStyle())
-            .disabled(inv.scanningPorts)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(T.layer1)
-    }
-
-    private var portsSummaryCards: some View {
-        let localCount = inv.ports.filter { $0.isLocalOnly }.count
-        let exposedCount = inv.ports.filter { !$0.isLocalOnly }.count
-        let knownCount = inv.ports.filter { $0.service != nil }.count
-        return HStack(spacing: 10) {
-            portMetric(icon: "network", tint: T.blue, title: "监听中端口",
-                       value: "\(inv.ports.count) 个", subtitle: "含 \(knownCount) 个 AI 服务候选")
-            portMetric(icon: "lock.shield.fill", tint: T.green, title: "仅本机监听",
-                       value: "\(localCount) 个", subtitle: "绑定 127.0.0.1 / ::1，局域网不可见")
-            portMetric(icon: "globe", tint: exposedCount > 0 ? T.amber : T.text3, title: "非回环监听",
-                       value: "\(exposedCount) 个", subtitle: "可能接受非本机连接")
-        }
-        .padding(12)
-    }
-
-    private func portMetric(icon: String, tint: Color, title: String, value: String, subtitle: String) -> some View {
-        SurfaceCard(padding: 12, cornerRadius: 10) {
-            VStack(alignment: .leading, spacing: 5) {
+                Spacer()
+                Toggle("隐藏系统", isOn: $ui.hideSystemServices)
+                    .onChange(of: ui.hideSystemServices) { _, hidden in
+                        if hidden && ui.portFilter == .system { selectPortFilter(.all) }
+                    }
+                Toggle("每 5 秒刷新", isOn: $ui.automaticPorts).toggleStyle(.switch)
+            }.font(.callout).controlSize(.small).padding(.horizontal,14).padding(.vertical,8)
+            Divider()
+            HStack(spacing: 8) {
+                serviceCard(.all, "监听服务", "network", T.blue)
+                serviceCard(.ai, "AI 服务候选", "brain.head.profile", T.purple)
+                serviceCard(.local, "仅本机", "lock.shield", T.green)
+                serviceCard(.exposed, "非回环监听", "globe", T.amber)
+            }.padding(10)
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 20, height: 20)
-                        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(T.text2)
-                }
-                Text(value).font(.system(size: 16, weight: .bold)).monospacedDigit().foregroundStyle(T.text1)
-                Text(subtitle).font(.system(size: 10)).foregroundStyle(T.text3).lineLimit(1)
-            }
-        }
-    }
-
-    private var portsFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(PortFilter.allCases) { f in
-                    let active = ui.portFilter == f
-                    Button { ui.portFilter = f } label: {
-                        Text(f.rawValue)
-                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? T.accent : T.text2)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(active ? T.accent.opacity(0.14) : T.layer2, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? T.accent.opacity(0.35) : T.border1, lineWidth: 1))
+                    ForEach(PortFilter.allCases) { f in
+                        Button { selectPortFilter(f) } label: {
+                            Text(f.rawValue).font(.callout)
+                                .foregroundStyle(ui.portFilter == f ? T.accent : T.text2)
+                                .padding(.horizontal,8).padding(.vertical,4)
+                                .background(ui.portFilter == f ? T.accent.opacity(0.14) : T.layer2, in: Capsule())
+                        }.buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 7)
-        }
-        .background(T.layer1)
-    }
-
-    private func portRow(_ item: PortItem) -> some View {
-        let isInspecting = ui.selectedPortID == item.id
-        let isHover = ui.hovered == item.id
-
-        return HStack(spacing: 11) {
-            Text(":\(String(item.port))")
-                .font(.system(size: 13, weight: .bold, design: .monospaced))
-                .foregroundStyle(item.serviceHint != nil ? T.blue : T.text1)
-                .frame(width: 68, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(item.processName)
-                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
-                        .lineLimit(1)
-                    if let hint = item.serviceHint {
-                        Text(hint)
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(T.purple)
-                            .padding(.horizontal, 5.5).padding(.vertical, 1.5)
-                            .background(T.purple.opacity(0.12), in: Capsule())
-                    }
-                }
-                Text("PID #\(String(item.pid)) · 用户 \(item.user) · \(item.bindAddress)")
-                    .font(.system(size: 10)).foregroundStyle(T.text3)
-            }
-
-            Spacer(minLength: 8)
-
-            if isHover {
-                HStack(spacing: 5) {
-                    if item.isWebLike {
-                        Button("浏览器打开") {
-                            if let u = URL(string: item.endpoint) {
-                                NSWorkspace.shared.open(u)
-                            }
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(T.blue)
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(T.blue.opacity(0.10), in: Capsule())
-                        .buttonStyle(.plain)
-                    }
-                    Button("停止") {
-                        confirmServiceStop(item, signal: SIGTERM)
-                    }
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(T.red)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(T.red.opacity(0.10), in: Capsule())
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Text(item.isLocalOnly ? "仅本机" : "对外")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(item.isLocalOnly ? T.green : T.amber)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background((item.isLocalOnly ? T.green : T.amber).opacity(0.12), in: Capsule())
-        }
-        .padding(.horizontal, 6).padding(.vertical, 5)
-        .background(isInspecting ? T.accent.opacity(0.08) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
-        .onHover { h in
-            ui.hovered = h ? item.id : (ui.hovered == item.id ? nil : ui.hovered)
-        }
-        .onTapGesture { ui.selectedPortID = item.id }
-        .contextMenu {
-            Button("复制 \(item.endpoint)") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString("\(item.endpoint)", forType: .string)
-                showToast("已复制 \(item.endpoint)")
-            }
-            if item.isWebLike {
-                Button("在浏览器中打开") {
-                    if let u = URL(string: item.endpoint) { NSWorkspace.shared.open(u) }
-                }
+                }.padding(.horizontal,12).padding(.bottom,8)
             }
             Divider()
-            Button("发送 SIGINT (Ctrl+C)") {
-                confirmServiceStop(item, signal: SIGINT)
+            HStack(spacing: 8) {
+                portSortButton(.number, 56)
+                Text("服务 / 项目 · \(rows.count)").frame(maxWidth: .infinity, alignment: .leading)
+                portSortButton(.cpu, 60)
+                portSortButton(.memory, 82)
+                Text("范围").frame(width: 60)
+            }.font(.caption).foregroundStyle(T.text2).padding(.horizontal,16).padding(.vertical,7).background(T.layer1)
+            Divider()
+            if rows.isEmpty {
+                ContentUnavailableView(inv.scanningPorts ? "正在采样…" : inv.portScanFailed ? "无法读取监听列表" : "没有匹配的 TCP 服务",
+                                       systemImage: "network", description: Text("检查筛选条件或按 ⌘R 刷新"))
+            } else {
+                List(rows) { item in
+                    serviceRow(item, project: item.project(in: paths))
+                        .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
+                }.listStyle(.plain).scrollContentBackground(.hidden)
             }
-            Button("强制结束 (SIGKILL)") {
-                confirmServiceStop(item, signal: SIGKILL)
+        }.frame(minWidth: 520).background(T.bgBase)
+        .onAppear { development.loadIfNeeded(); if inv.serviceTimeline.updated == nil { inv.scanPorts() } }
+        .task(id: ui.automaticPorts) {
+            while ui.automaticPorts && !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if ui.viewMode == .ports { inv.scanPorts() }
             }
+        }
+    }
+
+    private func serviceCard(_ filter: PortFilter, _ title: String, _ icon: String, _ color: Color) -> some View {
+        let items = inv.ports.filter(filter.accepts)
+        return Button {
+            ui.hideSystemServices = false
+            ui.query = ""
+            selectPortFilter(filter)
+        } label: {
+            SurfaceCard(padding: 10, cornerRadius: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(title, systemImage: icon).foregroundStyle(color).font(.callout).lineLimit(1)
+                    Text(String(items.count)).font(.title2.bold()).monospacedDigit()
+                    Text(filter == .all ? "\(items.reduce(0) { $0 + $1.addresses.count }) 个地址" :
+                         filter == .ai ? "\(items.filter { $0.verifiedInterface != nil }.count) 个接口已验证" :
+                         filter == .local ? "回环地址" : "可能允许外部访问")
+                        .font(.caption).foregroundStyle(T.text2).lineLimit(1).minimumScaleFactor(0.8)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.buttonStyle(.plain).help("查看全部匹配服务，清除搜索和隐藏条件")
+    }
+
+    private func portSortButton(_ key: PortSort, _ width: CGFloat) -> some View {
+        Button {
+            ui.portAscending = ui.portSort == key ? !ui.portAscending : key == .number
+            ui.portSort = key
+        } label: {
+            Text(key.rawValue + (ui.portSort == key ? (ui.portAscending ? " ↑" : " ↓") : ""))
+                .frame(width: width, alignment: key == .number ? .leading : .trailing)
+        }.buttonStyle(.plain)
+    }
+
+    private func serviceRow(_ item: PortItem, project: String?) -> some View {
+        let color = item.isLocalOnly ? T.green : T.amber
+        let verified = item.verifiedInterface
+        let title = project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? item.kind.rawValue
+        return HStack(spacing: 8) {
+            Text(":" + String(item.port)).font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(T.blue).frame(width: 56, alignment: .leading)
+            Image(systemName: item.kind.icon).foregroundStyle(item.kind == .ai ? T.purple : T.text2)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(item.displayName).fontWeight(.medium)
+                    if verified != nil { Image(systemName: "checkmark.seal.fill").foregroundStyle(T.green) }
+                    if inv.serviceTimeline.recent.contains(item.id) { Text("新增").font(.caption).foregroundStyle(T.teal) }
+                }
+                Text([title, verified ?? (item.serviceHint != item.displayName ? item.serviceHint : nil), "PID \(item.pid)"]
+                    .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(T.text2)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(item.cpuText).frame(width: 60, alignment: .trailing)
+            Text(item.rss.map(liveBytes) ?? "—").frame(width: 82, alignment: .trailing)
+            Text(item.isLocalOnly ? "仅本机" : "非回环").foregroundStyle(color).font(.caption)
+                .padding(.vertical,3).frame(width: 60).background(color.opacity(0.11), in: Capsule())
+        }.font(.callout).lineLimit(1).monospacedDigit().padding(6)
+        .background(ui.selectedPortID == item.id ? T.accent.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle()).onTapGesture { ui.selectedPortID = item.id }
+        .help(item.addresses.joined(separator: " · ") + " · " + (item.directory ?? item.processName))
+        .contextMenu {
+            Button("复制地址") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.endpoint, forType: .string) }
+            if item.isWebLike, let url = URL(string: item.endpoint) { Button("浏览器打开") { NSWorkspace.shared.open(url) } }
+            Button("查看进程") { inspectServiceProcess(item, pin: false) }
+            if !item.systemService && !inv.portScanFailed && item.birth != nil { Button("停止服务") { confirmServiceStop(item, signal: SIGTERM) } }
         }
     }
 }

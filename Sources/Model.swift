@@ -70,41 +70,48 @@ struct LargeFileItem: Identifiable, Hashable {
 }
 
 struct PortItem: Identifiable, Hashable {
-    var id: String { "\(pid)-\(port)-\(bindAddress)" }
+    var id: String { "\(pid)-\(port)-\(birth ?? 0)" }
     let port: Int
     let pid: Int32
     let processName: String
     let user: String
     let bindAddress: String
-    let isLocalOnly: Bool
+    var isLocalOnly: Bool
+    var verifiedInterface: String?
+    var additionalAddresses: [String] = []
+    var directory: String?
+    var executable = ""
+    var cpu: Double?
 
     var birth: UInt64?
     var rss: Int64?
 
     var serviceHint: String? {
+        if systemService { return nil }
+        if let database { return database }
         if let service { return (namedService == nil ? "可能是 " : "") + service.rawValue }
         switch port {
-        case 80, 8080, 8000, 8008: return "HTTP 服务"
-        case 443, 8443:            return "HTTPS 服务"
-        case 3000, 3001:           return "Web / Next.js"
-        case 4200:                 return "Angular"
-        case 5173, 5174:           return "Vite Dev"
-        case 5000, 5001:           return "Flask / API"
-        case 3306, 33060:          return "MySQL"
-        case 5432:                 return "PostgreSQL"
-        case 6379:                 return "Redis"
-        case 7860:                 return "Gradio"
-        case 8501:                 return "Streamlit"
-        case 8888, 8889:           return "Jupyter"
-        case 9000, 9090:           return "Dev / Metrics"
-        case 11434:                return "Ollama"
-        case 27017:                return "MongoDB"
+        case 80, 8080, 8000, 8008: return "可能是 HTTP 服务"
+        case 443, 8443:            return "可能是 HTTPS 服务"
+        case 3000, 3001:           return "可能是 Web / Next.js"
+        case 4200:                 return "可能是 Angular"
+        case 5173, 5174:           return "可能是 Vite Dev"
+        case 5000, 5001:           return "可能是 Flask / API"
+        case 3306, 33060:          return "可能是 MySQL"
+        case 5432:                 return "可能是 PostgreSQL"
+        case 6379:                 return "可能是 Redis"
+        case 7860:                 return "可能是 Gradio"
+        case 8501:                 return "可能是 Streamlit"
+        case 8888, 8889:           return "可能是 Jupyter"
+        case 9000, 9090:           return "可能是 Dev / Metrics"
+        case 11434:                return "可能是 Ollama"
+        case 27017:                return "可能是 MongoDB"
         default:                   return nil
         }
     }
 
     var isWebLike: Bool {
-        service != nil || [80, 443, 3000, 3001, 4200, 5000, 5001, 5173, 5174, 7860, 8000, 8008, 8080, 8443, 8501, 8888, 8889, 11434].contains(port)
+        !systemService && database == nil && (service != nil || [80, 443, 3000, 3001, 4200, 5000, 5001, 5173, 5174, 7860, 8000, 8008, 8080, 8443, 8501, 8888, 8889, 11434].contains(port))
     }
 }
 
@@ -493,6 +500,8 @@ final class Inventory: ObservableObject {
     @Published var loadingMacProfile = false
     @Published var largeFiles: [LargeFileItem] = []
     @Published var scanningLargeFiles = false
+    @Published var serviceTimeline = ServiceTimeline()
+    @Published var portScanFailed = false
     @Published var ports: [PortItem] = []
     @Published var scanningPorts = false
     @Published var projectArtifacts: [ProjectArtifactItem] = []
@@ -584,9 +593,11 @@ final class Inventory: ObservableObject {
         guard !scanningPorts else { return }
         scanningPorts = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let out = Inventory.run("/usr/sbin/lsof", ["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"])
+            let scan = PortItem.listenerSnapshot()
+            let out = scan ?? ""
             var seen = Set<String>()
             var items: [PortItem] = []
+            var readings: [Int32: ProcessReading] = [:]
             for line in out.split(separator: "\n").dropFirst() {
                 let parts = line.split(separator: " ", omittingEmptySubsequences: true)
                 guard parts.count >= 9, let pid = Int32(parts[1]) else { continue }
@@ -602,17 +613,33 @@ final class Inventory: ObservableObject {
                 let key = "\(pid)-\(port)-\(addr)"
                 guard !seen.contains(key) else { continue }
                 seen.insert(key)
-                let reading = ProcessReading.read(pid: pid)
+                let reading = readings[pid] ?? ProcessReading.read(pid: pid)
+                readings[pid] = reading
                 items.append(PortItem(port: port, pid: pid, processName: proc,
                                       user: user, bindAddress: addr, isLocalOnly: localOnly,
                                       birth: reading?.identity.birthKey, rss: reading?.residentBytes))
             }
-            items.sort {
-                if $0.port != $1.port { return $0.port < $1.port }
-                return $0.pid < $1.pid
-            }
+            var grouped = PortItem.grouped(items)
+            for i in grouped.indices { grouped[i].readLocation() }
             DispatchQueue.main.async {
-                self.ports = items
+                self.portScanFailed = scan == nil || (items.isEmpty && out.contains("(LISTEN)"))
+                guard !self.portScanFailed else { self.scanningPorts = false; return }
+                var timeline = self.serviceTimeline
+                for i in grouped.indices {
+                    let item = grouped[i]
+                    if let prev = timeline.samples[item.id]?.last {
+                        grouped[i].cpu = readings[item.pid]?.cpuPercent(since: prev)
+                    }
+                }
+                timeline.record(old: self.ports, new: grouped, readings: readings)
+                self.serviceTimeline = timeline
+                let prior = Dictionary(uniqueKeysWithValues: self.ports.map { ($0.id, $0) })
+                for i in grouped.indices {
+                    if let last = prior[grouped[i].id], last.birth != nil, last.addresses == grouped[i].addresses {
+                        grouped[i].verifiedInterface = last.verifiedInterface
+                    }
+                }
+                self.ports = grouped
                 self.scanningPorts = false
             }
         }
@@ -671,9 +698,9 @@ final class Inventory: ObservableObject {
             let sem = DispatchSemaphore(value: 4)
 
             for (projURL, artURL, kind, identity) in candidates {
+                sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    sem.wait()
                     let scan = Inventory.measureDirectory(artURL)
                     let sz = scan.bytes
                     let lastActive = Inventory.projectLastActiveDate(projURL)
@@ -1069,7 +1096,13 @@ final class Inventory: ObservableObject {
             ("pnpm 仓库缓存", home + "/Library/pnpm/store", "pnpm 全局内容寻址缓存，清理后需重新安装项目依赖。", true),
             ("pip 缓存", home + "/Library/Caches/pip", "Python pip 安装包缓存，可放心清理。", true),
             ("uv 缓存", home + "/Library/Caches/uv", "Python uv 工具包缓存，删除后按需重新下载。", true),
-            ("HuggingFace 模型缓存", home + "/.cache/huggingface", "本地缓存的 AI 模型权重，体积通常较大；删除后需重新下载。", true),
+            ("HuggingFace 模型缓存", home + "/.cache/huggingface", "包含模型和数据集，请在模型管理中逐项核对。", false),
+            ("Yarn 缓存", home + "/Library/Caches/Yarn", "可能需要重新下载。", false),
+            ("Cargo 仓库", home + "/.cargo/registry", "Rust 依赖和索引。", false),
+            ("Gradle 缓存", home + "/.gradle/caches", "构建依赖。", false),
+            ("Maven 仓库", home + "/.m2/repository", "可能包含本地发布的软件包。", false),
+            ("Conda 环境", home + "/.conda/envs", "通过环境管理器处理。", false),
+            ("Poetry 环境", home + "/Library/Caches/pypoetry/virtualenvs", "通过环境管理器处理。", false),
             ("Docker 虚拟磁盘", home + "/Library/Containers/com.docker.docker/Data/vms", "包含容器镜像与数据卷，建议在 Docker Desktop 内使用 prune 清理。", false)
         ]
         spaceScanQueue.async {
@@ -1091,9 +1124,9 @@ final class Inventory: ObservableObject {
             let group = DispatchGroup()
             let sem = DispatchSemaphore(value: 4)
             for (name, url, note, safe) in existing {
+                sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    sem.wait()
                     let scan = Inventory.measureDirectory(url)
                     let sz = scan.bytes
                     sem.signal()
@@ -1300,9 +1333,9 @@ final class Inventory: ObservableObject {
             let s1Sem = DispatchSemaphore(value: 6)
 
             for url in paths {
+                s1Sem.wait()
                 s1Group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    s1Sem.wait()
                     var info = Inventory.readBundle(url, caskIndex: casks)
                     info.size = Inventory.directorySize(url)
                     s1Sem.signal()
@@ -1311,7 +1344,7 @@ final class Inventory: ObservableObject {
                     found.append(info)
                     doneCount += 1
                     let now = Date()
-                    let shouldPush = doneCount == total || now.timeIntervalSince(lastPush) >= 0.16
+                    let shouldPush = doneCount == total || now.timeIntervalSince(lastPush) >= 0.32
                     var snapshot: [AppInfo]? = nil
                     let curDone = doneCount
                     let name = info.name
@@ -1352,9 +1385,9 @@ final class Inventory: ObservableObject {
             let group = DispatchGroup()
             let sem = DispatchSemaphore(value: 8)
             for (idx, app) in sortedFound.enumerated() {
+                sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    sem.wait()
                     let leftovers = dataOwners.contains(app.id)
                         ? Inventory.leftovers(for: app, index: index, fda: fda, sizes: sizes)
                         : []
@@ -1364,7 +1397,7 @@ final class Inventory: ObservableObject {
                     updatedApps[idx].leftovers = leftovers
                     loDone += 1
                     let now = Date()
-                    let shouldPush = loDone == sortedFound.count || now.timeIntervalSince(lastS2Push) >= 0.18
+                    let shouldPush = loDone == sortedFound.count || now.timeIntervalSince(lastS2Push) >= 0.32
                     var snap: [AppInfo]? = nil
                     let curLo = loDone
                     if shouldPush {
@@ -1663,9 +1696,9 @@ final class Inventory: ObservableObject {
         let group = DispatchGroup()
         let sem = DispatchSemaphore(value: 4)
         for (e, low) in candidates {
+            sem.wait()
             group.enter()
             DispatchQueue.global(qos: .utility).async {
-                sem.wait()
                 let size = directorySize(e)
                 sem.signal()
                 if size > minBytes {

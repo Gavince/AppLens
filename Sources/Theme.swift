@@ -121,6 +121,16 @@ extension View {
 /// Semantic Apple system colors — automatically adapt to Light/Dark Mode, Accent Color, and Increase Contrast.
 enum T {
     static let bgBase  = Color(nsColor: .windowBackgroundColor)
+    static let canvas  = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? nsColor(0x16171A)
+            : nsColor(0xF4F5F7)
+    })
+    static let cardFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? nsColor(0x212328)
+            : nsColor(0xFFFFFF)
+    })
     static let layer1  = Color(nsColor: .underPageBackgroundColor)
     static let layer2  = Color(nsColor: .controlBackgroundColor)
     static let layer3  = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
@@ -174,8 +184,41 @@ func nsColor(_ hex: UInt32) -> NSColor {
             alpha: 1)
 }
 
-/// Clean Apple-native grouped card surface (0.5pt hairline border, dark-mode highlight).
+struct LensGlass: DynamicProperty {
+    @AppStorage("lensGlass") private var enabled = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    var active: Bool { enabled && !reduceTransparency && contrast == .standard }
+}
+
+struct LensBackdrop: View {
+    @AppStorage("appAccentTheme") private var theme = AppAccentTheme.system.rawValue
+    @Environment(\.colorScheme) private var scheme
+    private var glass = LensGlass()
+    var body: some View {
+        ZStack {
+            T.canvas
+            if glass.active {
+                let accent = (AppAccentTheme(rawValue:theme) ?? .system).swatch
+                LinearGradient(colors:[accent.opacity(scheme == .dark ? 0.19 : 0.13),
+                                       .clear, Color.indigo.opacity(0.09)],
+                               startPoint:.topLeading,endPoint:.bottomTrailing)
+            }
+        }.allowsHitTesting(false)
+    }
+}
+
+struct LensChrome: View {
+    let fallback: Color
+    private var glass = LensGlass()
+    var body: some View {
+        if glass.active { Rectangle().fill(.regularMaterial) }
+        else { fallback }
+    }
+}
+
 struct SurfaceCard<Content: View>: View {
+    private var glass = LensGlass()
     @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = T.Space.card
     var cornerRadius: CGFloat = T.Radius.card
@@ -184,19 +227,26 @@ struct SurfaceCard<Content: View>: View {
 
     var body: some View {
         let strokeColor: Color = {
-            if let tint { return tint.opacity(0.28) }
-            return colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.08)
+            if let tint { return tint.opacity(colorScheme == .dark ? 0.34 : 0.24) }
+            return colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.065)
         }()
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 ZStack {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(T.layer2)
+                    let shape = RoundedRectangle(cornerRadius:cornerRadius,style:.continuous)
+                    if glass.active {
+                        // Cards share the window backdrop. Avoid a live blur layer per row.
+                        shape.fill(T.cardFill.opacity(colorScheme == .dark ? 0.76 : 0.72))
+                        shape.strokeBorder(LinearGradient(colors:[.white.opacity(colorScheme == .dark ? 0.2 : 0.85),.clear],
+                                                         startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
+                    } else {
+                        shape.fill(T.cardFill)
+                    }
                     if let tint {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(tint.opacity(0.06))
+                            .fill(tint.opacity(colorScheme == .dark ? 0.10 : 0.055))
                     }
                 }
             )
@@ -204,7 +254,10 @@ struct SurfaceCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(strokeColor, lineWidth: 0.5)
             )
-            .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 2, x: 0, y: 1)
+            .shadow(color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.045),
+                    radius: colorScheme == .dark ? 4 : 6, x: 0, y: colorScheme == .dark ? 2 : 2)
+            .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.025),
+                    radius: 1, x: 0, y: 0.5)
     }
 }
 
@@ -253,6 +306,7 @@ struct StorageSegment: Identifiable {
 struct SegmentedStorageBar: View {
     let total: Int64
     let segments: [StorageSegment]
+    var select: ((StorageSegment) -> Void)? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -269,7 +323,8 @@ struct SegmentedStorageBar: View {
                             Rectangle()
                                 .fill(seg.color)
                                 .frame(width: segW)
-                                .help("\(seg.label)：\(humanSize(seg.bytes))")
+                                .help(seg.label + " · " + humanSize(seg.bytes) + String(format: " · %.1f%%", frac * 100))
+                                .onTapGesture { select?(seg) }
                         }
                     }
                 }
@@ -284,18 +339,19 @@ struct GhostButtonStyle: ButtonStyle {
     var destructive = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(T.Font.bodyMedium)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .foregroundStyle(destructive ? T.red : T.text1)
             .background(
-                (destructive ? T.red.opacity(0.10) : T.layer2),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                (destructive ? T.red.opacity(0.10) : T.cardFill),
+                in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(destructive ? T.red.opacity(0.28) : T.border2, lineWidth: 1)
+                RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous)
+                    .strokeBorder(destructive ? T.red.opacity(0.28) : Color.primary.opacity(0.12), lineWidth: 0.5)
             )
+            .shadow(color: Color.black.opacity(0.03), radius: 1, x: 0, y: 0.5)
             .opacity(configuration.isPressed ? 0.72 : 1)
     }
 }
@@ -304,11 +360,16 @@ struct PrimaryButtonStyle: ButtonStyle {
     var tint: Color = T.accent
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
+            .font(T.Font.bodyMedium.weight(.semibold))
             .padding(.horizontal, 13)
             .padding(.vertical, 6)
             .foregroundStyle(.white)
-            .background(tint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(tint.gradient, in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+            )
+            .shadow(color: tint.opacity(0.24), radius: 3, x: 0, y: 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
     }
 }

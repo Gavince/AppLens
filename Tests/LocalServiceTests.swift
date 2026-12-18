@@ -16,6 +16,33 @@ struct LocalServiceTests {
         precondition(LocalService.ollama.interpret(Data(#"{"models":[{"name":"demo","size":1024}]}"#.utf8)).contains("demo"))
         precondition(LocalService.studio.interpret(Data(#"{"data":[{"id":"example"}]}"#.utf8)).contains("example"))
         precondition(LocalService.ollama.interpret(Data("<html>".utf8)).contains("未识别"))
+        let control = item(5000, "*", "ControlCenter")
+        precondition(control.kind == .system && control.serviceHint == nil && !control.isWebLike)
+        precondition(item(3307, "127.0.0.1", "mysqld").database == "MySQL")
+        precondition(item(11434, "*", "postgres").service == nil)
+        var v4 = item(5432, "127.0.0.1", "postgres")
+        v4.isLocalOnly = true
+        var v6 = item(5432, "[::1]", "postgres")
+        v6.isLocalOnly = true
+        let merged = PortItem.grouped([v6, v4])
+        precondition(merged.count == 1 && merged[0].addresses.count == 2 && merged[0].isLocalOnly)
+        precondition(!PortItem.grouped([v4, item(5432)])[0].isLocalOnly)
+        var restarted = v4
+        restarted.birth = 5
+        precondition(PortItem.grouped([v4, restarted]).count == 2)
+        var timeline = ServiceTimeline()
+        timeline.record(old: [], new: merged, readings: [:])
+        precondition(timeline.events.isEmpty)
+        timeline.record(old: merged, new: [v4], readings: [:])
+        precondition(timeline.events.count == 1 && timeline.recent.isEmpty)
+        timeline.record(old: [v4], new: [restarted], readings: [:])
+        precondition(timeline.events.count == 3 && timeline.recent.contains(restarted.id))
+        var dev = item(8000)
+        dev.directory = "/example/dev/sub/src"
+        precondition(dev.project(in: ["/example/dev","/example/dev/sub","/example/dev/sub/s"]) == "/example/dev/sub")
+        precondition(dev.kind == .dev)
+        dev.verifiedInterface = "OpenAI 兼容"
+        precondition(dev.kind == .ai)
         print("Local service fixtures passed")
     }
 }

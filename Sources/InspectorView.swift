@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 
 extension ContentView {
-    var shouldShowRail: Bool {
+    var supportsRail: Bool {
+        if [.folders,.duplicates,.storageDev].contains(ui.viewMode) { return false }
         if ui.viewMode == .overview {
             return selectedApp != nil
         }
@@ -10,6 +11,10 @@ extension ContentView {
             return false
         }
         return true
+    }
+
+    var shouldShowRail: Bool {
+        supportsRail && !ui.inspectorHidden
     }
 
     var rail: some View {
@@ -72,7 +77,7 @@ extension ContentView {
                     } else {
                         liveHealthRail
                     }
-                case .usage, .macInfo:
+                case .folders, .storageDev, .duplicates, .usage, .macInfo:
                     EmptyView()
                 }
             }

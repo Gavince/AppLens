@@ -92,7 +92,6 @@ struct RunningGroup: Identifiable, Hashable {
 
 struct RawGroup {
     let name: String
-    let cpuTime: Double
     let pcpuSum: Double
     let rss: Int64
     let procs: Int
@@ -193,20 +192,23 @@ final class SystemMonitor: ObservableObject {
 
     var memoryAssessment: (title: String, detail: String, level: Int) {
         guard memTotal > 0 else { return ("采样中", "正在读取内存状态…", 0) }
-        let ratio = Double(memUsed) / Double(memTotal)
-        let swapHeavy = swapUsed > 8 * 1024 * 1024 * 1024
-        if ratio < 0.70 && !swapHeavy {
-            return ("内存充裕", "物理内存余量充足，无需干预。", 0)
-        } else if ratio < 0.85 && !swapHeavy {
-            return ("内存正常", "已使用 \(Int(ratio * 100))%，多任务切换正常。", 1)
-        } else {
-            return ("内存偏紧", "物理内存已用 \(Int(ratio * 100))%，且虚拟内存已使用 \(humanSize(swapUsed))，关闭不用的大型应用可明显提速。", 2)
+        switch pressureLevel {
+        case 1: return ("正常", "系统内存压力正常。", 0)
+        case 2: return ("偏高", "系统报告内存压力升高。", 1)
+        case 4: return ("紧张", "系统报告内存压力严重，请检查占用较大的进程。", 2)
+        default: return ("未知", "系统未提供内存压力。", 0)
         }
     }
 
+    private var previousTicks: HostTicks?
+    private(set) var cpuFraction: Double?
+    private(set) var cpuTrend: [Double] = []
+    private(set) var pressureLevel: Int32 = 0
+    private(set) var swapSampled = false
+    private(set) var swapRateKnown = false
+
     private var timer: Timer?
     private var caffeinateProc: Process?
-    private var lastCPUTime: [String: Double] = [:]
     private var lastSwapUsed: Int64?
     private var lastWarningNotifiedAt: Date?
     private var lastSampleUptime: TimeInterval?
@@ -291,7 +293,33 @@ final class SystemMonitor: ObservableObject {
         return kill(pid, force ? SIGKILL : SIGTERM) == 0
     }
 
-    func start() {
+    static func sampleMemory() -> MemoryBreakdown {
+        // Native zero-fork memory statistics via Mach host_statistics64()
+        let pageSize = Int64(getpagesize())
+        var vmStats = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &vmStats) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        let breakdown: MemoryBreakdown
+        if kr == KERN_SUCCESS {
+            breakdown = MemoryBreakdown(
+                active: Int64(vmStats.active_count) * pageSize,
+                wired: Int64(vmStats.wire_count) * pageSize,
+                compressed: Int64(vmStats.compressor_page_count) * pageSize,
+                total: Int64(ProcessInfo.processInfo.physicalMemory),
+                sampled: true
+            )
+        } else {
+            breakdown = MemoryBreakdown(total: Int64(ProcessInfo.processInfo.physicalMemory))
+        }
+
+        return breakdown
+    }
+
+    func start(menuPanel: Bool = false) {
         guard !active else { return }
         active = true
         paused = false
@@ -299,7 +327,7 @@ final class SystemMonitor: ObservableObject {
         tick()
         let configured = UserDefaults.standard.double(forKey: "monitorInterval")
         let interval = configured > 0.3 ? configured : 2.5
-        scheduleTimer(interval: interval)
+        scheduleTimer(interval: menuPanel ? 2.5 : interval)
     }
 
     func togglePause() {
@@ -331,7 +359,6 @@ final class SystemMonitor: ObservableObject {
     private func resetSamplingInterval() {
         sampleGeneration += 1
         sampleQueued = false
-        lastCPUTime = [:]
         lastSwapUsed = nil
         lastSampleUptime = nil
         watchedProcess?.resetBaseline()
@@ -392,6 +419,8 @@ final class SystemMonitor: ObservableObject {
 
         DispatchQueue.global(qos: .utility).async {
             let (raw, computeProcs, processes, load, mem, swap, gpu, onAC, uptime) = SystemMonitor.sampleRaw()
+            let ticks = HostTicks.read()
+            let pressure = HostTicks.pressure()
             let processUpdate = watchedIdentity.map(WatchedProcessUpdate.read)
             let thermal = ProcessInfo.processInfo.thermalState
             let now = Date()
@@ -406,13 +435,9 @@ final class SystemMonitor: ObservableObject {
                 let dt = max(interval ?? 0, 0.5)
                 var out: [RunningGroup] = []
                 for (path, g) in raw {
-                    let cpu: Double
-                    if let prev = self.lastCPUTime[path] {
-                        let delta = (g.cpuTime - prev) / dt * 100
-                        cpu = max(0, min(delta > 0.05 ? delta : g.pcpuSum, 800))
-                    } else {
-                        cpu = max(0, min(g.pcpuSum, 800))
-                    }
+                    // Sum the same per-process samples shown in the inspector. Child churn
+                    // makes deltas of cumulative group CPU time unreliable.
+                    let cpu = g.pcpuSum
                     let sortedChildren = g.children.sorted {
                         if $0.rss != $1.rss { return $0.rss > $1.rss }
                         return $0.cpu > $1.cpu
@@ -423,14 +448,23 @@ final class SystemMonitor: ObservableObject {
                 let swapRate = self.lastSwapUsed.flatMap { previous in
                     swap.sampled && interval != nil ? Double(swap.used - previous) / dt : nil
                 }
+                self.pressureLevel = pressure
+                self.cpuFraction = self.previousTicks.flatMap { previous in
+                    interval == nil ? nil : ticks?.utilization(since: previous)
+                }
+                self.previousTicks = ticks
+                if let fraction = self.cpuFraction {
+                    self.cpuTrend = Array(self.cpuTrend.suffix(29)) + [fraction]
+                } else { self.cpuTrend = [] }
+                self.swapSampled = swap.sampled
+                self.swapRateKnown = swapRate != nil
                 self.swapDeltaPerSec = swapRate ?? 0
                 self.lastSwapUsed = swap.sampled ? swap.used : nil
-                self.lastCPUTime = raw.mapValues { $0.cpuTime }
                 self.lastSampleUptime = sampledUptime
                 self.groups = out
                     .filter { $0.cpu >= 0.4 || $0.rss >= 40 * 1024 * 1024 }
                     .sorted {
-                        if abs($0.cpu - $1.cpu) > 0.5 { return $0.cpu > $1.cpu }
+                        if $0.cpu != $1.cpu { return $0.cpu > $1.cpu }
                         return $0.rss > $1.rss
                     }
                 self.computeProcesses = computeProcs
@@ -466,7 +500,8 @@ final class SystemMonitor: ObservableObject {
                 let swapRatio = swap.total > 0 ? Double(swap.used) / Double(swap.total) : 0
                 self.swapHistory.append(swapRatio)
                 if self.swapHistory.count > cap { self.swapHistory.removeFirst() }
-                self.gpuHistory.append(Double(gpu.deviceUtilization) / 100.0)
+                if gpu.available { self.gpuHistory.append(Double(gpu.deviceUtilization) / 100.0) }
+                else { self.gpuHistory = [] }
                 if self.gpuHistory.count > cap { self.gpuHistory.removeFirst() }
 
                 if self.trainingMonitoring {
@@ -607,8 +642,8 @@ final class SystemMonitor: ObservableObject {
                     stats.modelName = model
                 }
                 if let perf = dict["PerformanceStatistics"] as? [String: Any] {
-                    stats.available = true
-                    if let u = perf["Device Utilization %"] as? Int {
+                    if let u = perf["Device Utilization %"] as? Int, (0...100).contains(u) {
+                        stats.available = true
                         stats.deviceUtilization = max(stats.deviceUtilization, u)
                     }
                     if let r = perf["Renderer Utilization %"] as? Int {
@@ -643,28 +678,21 @@ final class SystemMonitor: ObservableObject {
         return Int64(Double(t) ?? 0)
     }
 
-    static func parseCPUTime(_ s: String) -> Double {
-        let parts = s.split(separator: ":").map { Double($0) ?? 0 }
-        if parts.count == 3 { return parts[0] * 3600 + parts[1] * 60 + parts[2] }
-        if parts.count == 2 { return parts[0] * 60 + parts[1] }
-        return parts.first ?? 0
-    }
-
     static func sampleRaw() -> ([String: RawGroup], [ChildProcess], [ChildProcess], (Double, Double, Double),
                                 MemoryBreakdown, (used: Int64, total: Int64, sampled: Bool), GPUStats, Bool, TimeInterval) {
         let sampledAt = Date()
-        let out = Inventory.run("/bin/ps", ["-axo", "pid=,pcpu=,time=,rss=,comm="])
+        let out = Inventory.run("/bin/ps", ["-axo", "pid=,pcpu=,rss=,comm="])
         var map: [String: RawGroup] = [:]
         var computeProcs: [ChildProcess] = []
         var processes: [ChildProcess] = []
         let mlKeywords = ["python", "mlx", "torch", "ollama", "llama", "jupyter", "accelerate", "vllm", "ray", "conda", "uv"]
         for line in out.split(separator: "\n") {
-            let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-            guard parts.count == 5,
+            let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard parts.count == 4,
                   let pid = Int32(parts[0]),
                   let pcpu = Double(parts[1]),
-                  let rss = Int64(parts[3]) else { continue }
-            let comm = String(parts[4])
+                  let rss = Int64(parts[2]) else { continue }
+            let comm = String(parts[3])
             let procName = URL(fileURLWithPath: comm).lastPathComponent
             let rssBytes = rss * 1024
             let child = ChildProcess(pid: pid, name: procName, cpu: pcpu, rss: rssBytes, sampledAt: sampledAt)
@@ -672,12 +700,10 @@ final class SystemMonitor: ObservableObject {
 
             if let path = appBundlePath(comm) {
                 let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-                let cpuTime = parseCPUTime(String(parts[2]))
                 let prev = map[path]
                 var kids = prev?.children ?? []
                 kids.append(child)
                 map[path] = RawGroup(name: name,
-                                     cpuTime: (prev?.cpuTime ?? 0) + cpuTime,
                                      pcpuSum: (prev?.pcpuSum ?? 0) + pcpu,
                                      rss: (prev?.rss ?? 0) + rssBytes,
                                      procs: (prev?.procs ?? 0) + 1,
@@ -702,27 +728,7 @@ final class SystemMonitor: ObservableObject {
         let loadCount = getloadavg(&loads, 3)
         let load = loadCount == 3 ? (loads[0], loads[1], loads[2]) : (0.0, 0.0, 0.0)
 
-        // Native zero-fork memory statistics via Mach host_statistics64()
-        let pageSize = Int64(getpagesize())
-        var vmStats = vm_statistics64_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
-        let kr = withUnsafeMutablePointer(to: &vmStats) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
-            }
-        }
-        let breakdown: MemoryBreakdown
-        if kr == KERN_SUCCESS {
-            breakdown = MemoryBreakdown(
-                active: Int64(vmStats.active_count) * pageSize,
-                wired: Int64(vmStats.wire_count) * pageSize,
-                compressed: Int64(vmStats.compressor_page_count) * pageSize,
-                total: Int64(ProcessInfo.processInfo.physicalMemory),
-                sampled: true
-            )
-        } else {
-            breakdown = MemoryBreakdown(total: Int64(ProcessInfo.processInfo.physicalMemory))
-        }
+        let breakdown = sampleMemory()
 
         // Native zero-fork swap usage via sysctlbyname("vm.swapusage")
         var xsw = xsw_usage()

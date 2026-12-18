@@ -94,12 +94,34 @@ struct TokenTrend {
     }
 }
 
-extension TokenTrend {
-    // Four equal grid intervals with room for direct labels.
-    var gridStep: Double {
-        let target = max(1,Double(peak) / 3.6)
+enum TrendMetric: String, CaseIterable {
+    case total = "全部 Token", uncached = "非缓存 Token", cost = "API 等价成本"
+}
+
+struct TrendValues {
+    let values: [Double]
+    let total, peak, average, step: Double
+    let peaks: [Int]
+    let metric: TrendMetric
+
+    init(_ trend: TokenTrend, metric: TrendMetric, estimate: ([TokenEvent]) -> Double) {
+        self.metric = metric
+        let numbers = trend.bins.map { bin -> Double in
+            switch metric {
+            case .total: return Double(bin.total)
+            case .uncached: return bin.events.reduce(0) { $0 + Double($1.counts.input + $1.counts.output) }
+            case .cost: return bin.events.isEmpty ? 0 : estimate(bin.events)
+            }
+        }
+        values = numbers
+        total = numbers.reduce(0,+)
+        let high = numbers.max() ?? 0
+        peak = high
+        peaks = numbers.indices.filter { high > 0 && numbers[$0] == high }
+        average = total / Double(max(1,trend.bins.filter { !$0.future }.count))
+        let target = max(metric == .cost ? 0.000001 : 1, high / 3.6)
         let base = pow(10.0, floor(log10(target)))
         let factor = [1.0,1.25,1.5,2,2.5,3,4,5,6,8,10].first { $0 * base >= target } ?? 10
-        return ceil(factor * base)
+        step = metric == .cost ? factor * base : ceil(factor * base)
     }
 }

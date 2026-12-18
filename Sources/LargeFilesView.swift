@@ -39,7 +39,7 @@ extension ContentView {
                     if inv.scanningLargeFiles {
                         ProgressView().controlSize(.regular)
                         Text("正在扫描下载、桌面、影片与文稿中的大文件…")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(T.Font.body.weight(.medium))
                     } else {
                         Label(inv.largeFiles.isEmpty ? "没有发现超过 100 MB 的大文件" : "当前筛选下没有匹配文件",
                               systemImage: inv.largeFiles.isEmpty ? "checkmark.seal" : "magnifyingglass")
@@ -64,9 +64,9 @@ extension ContentView {
 
     private var largeFilesHeader: some View {
         HStack(spacing: 9) {
-            Text("大文件").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("大文件").font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Text("扫描下载 / 桌面 / 影片 / 文稿中 ≥ 100 MB 的单文件")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
+                .font(T.Font.caption).foregroundStyle(T.text3)
             Spacer()
             Button("只选旧安装包") {
                 for i in inv.largeFiles.indices where inv.largeFiles[i].kind == .installer {
@@ -77,7 +77,7 @@ extension ContentView {
             .disabled(!inv.largeFiles.contains(where: { $0.kind == .installer }))
 
             Button { inv.scanLargeFiles() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
             }
             .buttonStyle(GhostButtonStyle())
             .disabled(inv.scanningLargeFiles)
@@ -112,15 +112,15 @@ extension ContentView {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(T.Font.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .frame(width: 20, height: 20)
                         .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(T.text2)
+                    Text(title).font(T.Font.caption.weight(.medium)).foregroundStyle(T.text2)
                 }
                 Text(value).font(.system(size: 15, weight: .bold)).monospacedDigit().foregroundStyle(T.text1)
                     .lineLimit(1).minimumScaleFactor(0.85)
-                Text(subtitle).font(.system(size: 10)).foregroundStyle(T.text3).lineLimit(1)
+                Text(subtitle).font(T.Font.micro).foregroundStyle(T.text3).lineLimit(1)
             }
         }
     }
@@ -172,17 +172,17 @@ extension ContentView {
             .toggleStyle(.checkbox).labelsHidden().controlSize(.mini)
 
             Image(systemName: item.kind.icon)
-                .font(.system(size: 13))
+                .font(T.Font.body)
                 .foregroundStyle(tint)
                 .frame(width: 24, height: 24)
                 .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
-                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
+                    .font(T.Font.bodyMedium).foregroundStyle(T.text1)
                     .lineLimit(1).truncationMode(.middle)
                 Text("\(item.folder) · 修改于 \(relativeDate(item.modified))")
-                    .font(.system(size: 10)).foregroundStyle(T.text3)
+                    .font(T.Font.micro).foregroundStyle(T.text3)
             }
 
             Spacer(minLength: 8)
@@ -199,7 +199,7 @@ extension ContentView {
                     Capsule().fill(tint.opacity(0.85)).frame(width: max(4, 48 * ratio), height: 4.5)
                 }
                 Text(humanSize(item.size))
-                    .font(.system(size: 11.5, weight: .semibold)).monospacedDigit().foregroundStyle(T.text1)
+                    .font(T.Font.caption.weight(.semibold)).monospacedDigit().foregroundStyle(T.text1)
                     .frame(width: 66, alignment: .trailing)
             }
         }
@@ -221,7 +221,7 @@ extension ContentView {
     private var largeFilesBar: some View {
         HStack(spacing: 10) {
             Text("已勾选 \(largeFileSelectionCount) 个文件 · \(humanSize(largeFileSelectionSize))")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+                .font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Spacer()
             Button("取消勾选") { for i in inv.largeFiles.indices { inv.largeFiles[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())

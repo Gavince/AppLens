@@ -27,6 +27,14 @@ import Foundation
                 precondition(bin.events.reduce(0){$0+$1.counts.total} == bin.total)
             }
         }
+        let all = TrendValues(trends[0],metric:.total) { _ in fatalError() }
+        precondition(all.total == 7 && all.average == 0.7 && all.peaks == [0])
+        let uncached = TrendValues(trends[1],metric:.uncached) { _ in fatalError() }
+        precondition(uncached.total == 12 && uncached.peaks == [0,6])
+        let cost = TrendValues(trends[1],metric:.cost) { _ in 0.001 }
+        precondition(cost.total == 0.002 && cost.step * 4 >= cost.peak && cost.step < 0.001)
+        let missing = TrendValues(trends[0],metric:.cost) { _ in 0 }
+        precondition(missing.peaks.isEmpty && missing.average == 0 && missing.step > 0)
         let custom = TokenTrend(history,period:.all,customStart:day.addingTimeInterval(-8*86400),now:now,calendar:cal)
         precondition(custom.total == 14 && custom.bins.count == 9 && custom.bins[0].events.isEmpty)
         print("Token trend fixtures passed")

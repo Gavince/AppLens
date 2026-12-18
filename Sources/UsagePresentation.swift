@@ -54,35 +54,48 @@ struct UsageHeadline: View {
     let period: String
     var editPrices: () -> Void = {}
 
+    var privacy = false
+
+    private func metric(_ title:String, _ value:String, _ note:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(value).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.65)
+            Text(note).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
-        SurfaceCard(padding: T.Space.card) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chart.bar.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(T.blue)
-                            Text(period + " Token 总量").font(T.Font.cardTitle)
-                        }
-                        Text(notation.display(counts.total)).help(counts.total.formatted()).font(T.Font.hero)
-                    }
-                    Spacer()
-                    VStack(alignment:.trailing,spacing:4) {
-                        Text("API 等价成本估算").font(T.Font.cardTitle)
-                        if info.quotes.isEmpty {
-                            Button("设置模型单价",action:editPrices).buttonStyle(.link)
-                        } else {
-                            Text(amount).font(.title3.weight(.semibold))
-                            Text("计价覆盖 \(info.coverage.formatted(.percent.precision(.fractionLength(1)))) Token · 非实际账单")
-                                .font(.caption).foregroundStyle(.secondary)
+        SurfaceCard(padding:14) {
+            VStack(alignment:.leading,spacing:9) {
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.topLeading),count:4)) {
+                    VStack(alignment:.leading,spacing:4) {
+                        Label(period + " Token",systemImage:"chart.bar.fill").font(.headline).foregroundStyle(.blue)
+                        Text(notation.display(counts.total)).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.6).help(counts.total.formatted())
+                        if let comparison = info.comparison {
+                            Text(comparison).font(.caption).padding(.horizontal,5).padding(.vertical,2)
+                                .background(Color.blue.opacity(0.09),in:Capsule())
                         }
                     }
+                    if privacy {
+                        metric("非缓存用量",notation.display(counts.input + counts.output),"已隐藏金额")
+                    } else {
+                        Button(action:editPrices) {
+                            metric("API 等价成本估算",info.quotes.isEmpty ? "设置单价" : amount,
+                                   "覆盖 " + info.coverage.formatted(.percent.precision(.fractionLength(1))) + " · 非账单")
+                        }.buttonStyle(.plain).help("查看计价明细与设置单价")
+                    }
+                    metric("缓存读取占比",(Double(counts.read)/Double(max(counts.total,1))).formatted(.percent.precision(.fractionLength(1))),
+                           privacy ? "按全部 Token 计算" : "非缓存 " + notation.display(counts.input + counts.output))
+                    metric("活跃工具 · " + String(info.models) + " 个模型",String(info.tools),"\(info.sessions-info.requests) 个会话 · \(info.requests) 次 API 请求")
                 }
-                HStack {
-                    if let comparison = info.comparison { Text(comparison) }
-                    Spacer()
-                    Text("缓存读取占比 " + (Double(counts.read) / Double(max(1, counts.total))).formatted(.percent.precision(.fractionLength(1))))
-                }.font(.callout).foregroundStyle(.secondary)
-                Divider()
+                GeometryReader { geo in
+                    HStack(spacing:0) {
+                        segment(counts.input,.blue,geo.size.width)
+                        segment(counts.output,.purple,geo.size.width)
+                        segment(counts.read,.teal,geo.size.width)
+                        segment(counts.write,.orange,geo.size.width)
+                    }
+                }.frame(height:6).clipShape(Capsule())
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 10) {
                         item("未缓存输入", counts.input, .blue).frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
@@ -97,18 +110,13 @@ struct UsageHeadline: View {
                         item("缓存写入", counts.write, .orange)
                     }
                 }
-                Divider()
-                HStack(spacing:16) {
-                    Text("\(info.sessions-info.requests) 个会话 · \(info.requests) 次 API 请求")
-                    Text("\(info.tools) 个活跃工具").help("按开发工具去重，独立 API 请求不计入工具数")
-                    Text("\(info.models) 个已知模型").help("按模型标识去重，不含未知模型")
-                    Spacer()
-                    let uncached = counts.input + counts.output
-                    Text("非缓存用量 " + notation.display(uncached))
-                        .help("未缓存输入 + 输出 · " + uncached.formatted() + " tokens")
-                }.font(.callout).foregroundStyle(.secondary)
             }.monospacedDigit()
         }
+    }
+
+    private func segment(_ n:Int,_ color:Color,_ width:CGFloat) -> some View {
+        color.frame(width:width * CGFloat(n)/CGFloat(max(1,counts.total)))
+            .help(n.formatted() + " · " + (Double(n)/Double(max(1,counts.total))).formatted(.percent))
     }
 
     private var amount: String {
@@ -133,6 +141,33 @@ struct UsageHeadline: View {
 struct TokenTrendChart: View {
     let data: TokenTrend
     let notation: TokenNotation
+    var chartTitle: String? = nil
+    var store: TokenStore? = nil
+    var privacy = false
+
+    private final class MetricChoice: ObservableObject {
+        @Published var metric = TrendMetric.total
+    }
+    @StateObject private var choice = MetricChoice()
+    var body: some View {
+        let metric = privacy && choice.metric == .cost ? TrendMetric.total : choice.metric
+        let plot = TrendValues(data,metric:metric) { events in
+            guard let store else { return 0 }
+            return UsageInsights(events:events,period:.all,previous:0,prices:store.prices,cost:store.cost).high
+        }
+        return TrendPlot(data:data,notation:notation,chartTitle:chartTitle,privacy:privacy,
+                         canChoose:store != nil,plot:plot,choice:$choice.metric)
+    }
+}
+
+private struct TrendPlot: View {
+    let data: TokenTrend
+    let notation: TokenNotation
+    let chartTitle: String?
+    let privacy, canChoose: Bool
+    let plot: TrendValues
+    @Binding var choice: TrendMetric
+    private var metric: TrendMetric { plot.metric }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private final class Cursor: ObservableObject {
         @Published var hover: Int?
@@ -145,34 +180,44 @@ struct TokenTrendChart: View {
     }
 
     var body: some View {
-        SurfaceCard(padding: T.Space.card) {
-            VStack(alignment: .leading, spacing: 14) {
-                CardHeader(data.title, icon: "chart.bar.fill", color: T.indigo) {
-                    if let peak = data.peaks.first {
-                        Text((data.peaks.count > 1 ? "并列峰值 " : "峰值 ") + data.bins[peak].label)
-                            .font(T.Font.caption).foregroundStyle(.secondary)
-                        Text(notation.display(data.peak) + " tokens").font(T.Font.bodyMedium.weight(.bold))
-                            .foregroundStyle(T.indigo).help(data.peak.formatted())
+        return SurfaceCard(padding:14) {
+            VStack(alignment:.leading,spacing:10) {
+                CardHeader(chartTitle ?? data.title, icon:"chart.bar.fill", color:T.indigo) {
+                    if canChoose {
+                        Picker("趋势指标",selection:$choice) {
+                            ForEach(TrendMetric.allCases.filter { !privacy || $0 != .cost },id:\.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().frame(width:133).controlSize(.small)
+                    }
+                    if let i = plot.peaks.first {
+                        Text((plot.peaks.count > 1 ? "并列峰值 " : "峰值 ") + data.bins[i].label).font(.caption)
+                        Text(display(plot.peak,metric)).bold().foregroundStyle(T.indigo)
                     }
                 }
                 GeometryReader { proxy in
                     let width = max(1, (proxy.size.width - 60) / CGFloat(data.bins.count))
                     let step = max(1, Int(ceil(CGFloat((data.bins.first?.tick.count ?? 2) * 7 + 6) / width)))
-                    let unit = data.gridStep
+                    let unit = plot.step
                     ZStack(alignment: .topLeading) {
                         ForEach(0...4, id: \.self) { i in
                             HStack(spacing: 8) {
-                                Text(axis(unit * Double(4-i))).font(.caption).foregroundStyle(.secondary)
+                                Text(axis(unit * Double(4-i),metric)).font(.caption).foregroundStyle(.secondary)
                                     .frame(width: 52, alignment: .trailing)
                                 Rectangle().fill(Color.secondary.opacity(i == 4 ? 0.32 : 0.15)).frame(height: 1)
-                            }.frame(height: 16).offset(y: CGFloat(i)*35)
+                            }.frame(height: 16).offset(y: CGFloat(i)*28)
+                        }
+                        if plot.average > 0 {
+                            Path { path in
+                                let y = 120 - 112 * CGFloat(plot.average / (unit*4))
+                                path.move(to:CGPoint(x:60,y:y))
+                                path.addLine(to:CGPoint(x:proxy.size.width,y:y))
+                            }.stroke(Color.indigo.opacity(0.55),style:StrokeStyle(lineWidth:1,dash:[4,4]))
                         }
                         HStack(alignment:.bottom,spacing:0) {
                             ForEach(data.bins.indices, id: \.self) { i in
-                                column(i, width:width, scale:unit*4, tick:i % step == 0)
+                                column(i, plot:plot, width:width, scale:unit*4, tick:i % step == 0)
                             }
                         }
-                        .frame(height:172,alignment:.bottom)
+                        .frame(height:144,alignment:.bottom)
                         .contentShape(Rectangle())
                         .onContinuousHover { phase in
                             guard case .active(let point) = phase else {
@@ -184,26 +229,28 @@ struct TokenTrendChart: View {
                         }
                         .padding(.leading,60)
                     }
-                }.frame(height:172)
+                }.frame(height:144)
                 .focusable()
                 .onKeyPress(keys:[.leftArrow,.rightArrow,.escape]) { key in
                     if key.key == .escape { cursor.pinned = nil; return .handled }
                     guard let last = data.bins.lastIndex(where:{!$0.future}) else { return .ignored }
-                    let next = cursor.pinned.map { $0 + (key.key == .leftArrow ? -1 : 1) } ?? data.peaks.first ?? 0
+                    let next = cursor.pinned.map { $0 + (key.key == .leftArrow ? -1 : 1) } ?? plot.peaks.first ?? 0
                     cursor.pinned = min(last,max(0,next))
                     return .handled
                 }
                 HStack(spacing:6) {
                     Image(systemName:cursor.pinned == nil ? "cursorarrow" : "pin.fill")
                     if let i = selected {
-                        Text(description(i)).fontWeight(.medium)
+                        Text(description(i,plot)).fontWeight(.medium)
                         if cursor.pinned != nil {
                             Button("取消固定") { cursor.pinned = nil }.buttonStyle(.link)
                         }
                     } else {
-                        Text("悬停查看用量 · 点击分析来源")
+                        if let i = plot.peaks.first {
+                            Text(data.bins[i].label + " 占" + (plot.peaks.count > 1 ? "（并列）" : "") + (plot.peak/plot.total).formatted(.percent.precision(.fractionLength(1))))
+                        } else { Text(metric == .cost ? "暂无正值估算" : "暂无用量") }
                         Spacer()
-                        Text("本机时间 · 含缓存读写")
+                        Text((plot.average > 0 ? "虚线均值 " + display(plot.average,metric) : "") + (metric == .cost ? " · 估算上限，未计未定价项" : " · 点击柱形查看明细"))
                     }
                 }.font(.callout).foregroundStyle(.secondary).frame(height:18)
                 if let i = cursor.pinned, data.bins.indices.contains(i) {
@@ -211,31 +258,40 @@ struct TokenTrendChart: View {
                     let rows = data.bins[i].events
                     let c = rows.reduce(TokenCounts()){$0+$1.counts}
                     Text("未缓存输入 " + notation.display(c.input) + "   ·   输出 " + notation.display(c.output) + "   ·   缓存读取 " + notation.display(c.read) + "   ·   缓存写入 " + notation.display(c.write)).font(.callout)
-                    UsageBreakdown(events:rows).id(i)
+                    if !privacy {
+                        Text("来源明细 · 全部 Token").font(.caption).foregroundStyle(.secondary)
+                        UsageBreakdown(events:rows).id(i)
+                    }
                 }
             }.monospacedDigit()
         }
     }
 
-    private func axis(_ value: Double) -> String {
-        TokenNotation.compact.display(Int(value.rounded())).replacingOccurrences(of:".00",with:"")
+    private func display(_ n:Double,_ metric:TrendMetric) -> String {
+        if metric == .cost { return n > 0 && n < 0.0001 ? "<$0.0001" : String(format:n < 0.1 ? "$%.4f" : "$%.2f",n) }
+        return notation.display(Int(exactly:n.rounded()) ?? Int.max)
     }
 
-    private func description(_ index: Int) -> String {
-        let bin = data.bins[index]
-        let share = Double(bin.total) / Double(max(1, data.total))
-        return bin.label + "   " + bin.total.formatted() + " tokens   ·   占比 " +
-            share.formatted(.percent.precision(.fractionLength(1))) +
-            (data.peaks.contains(index) ? "   ·   峰值" : "")
+    private func axis(_ value:Double,_ metric:TrendMetric) -> String {
+        if metric == .cost { return "$" + String(format:"%.3g",value) }
+        return TokenNotation.compact.display(Int(exactly:value.rounded()) ?? Int.max).replacingOccurrences(of:".00",with:"")
     }
 
-    private func column(_ index: Int, width: CGFloat, scale: Double, tick: Bool) -> some View {
+    private func description(_ index:Int,_ plot:TrendValues) -> String {
+        let value = plot.values[index]
+        let share = plot.total > 0 ? value / plot.total : 0
+        let amount = plot.metric == .cost ? display(value,.cost) : value.formatted() + " tokens"
+        return data.bins[index].label + "   " + amount + " · 占比 " + share.formatted(.percent.precision(.fractionLength(1)))
+    }
+
+    private func column(_ index:Int, plot:TrendValues, width:CGFloat, scale:Double, tick:Bool) -> some View {
         let bin = data.bins[index]
+        let value = plot.values[index]
         let active = selected == index
-        let peak = data.peaks.contains(index)
+        let peak = plot.peaks.contains(index)
         let color: Color = peak ? .indigo : .teal
-        let height = bin.total == 0 ? 0 : max(1,140 * CGFloat(bin.total) / scale)
-        let label = notation.display(bin.total)
+        let height = value == 0 ? 0 : max(1,112 * CGFloat(value) / scale)
+        let label = display(value,plot.metric)
         return VStack(spacing: 8) {
             ZStack(alignment:.bottom) {
                 Color.clear
@@ -244,14 +300,14 @@ struct TokenTrendChart: View {
                     .frame(width:min(92,width*0.62),height:height)
                     .opacity(selected == nil || active || peak ? 1 : 0.58)
                     .animation(reduceMotion ? nil : .easeOut(duration:0.12),value:active)
-                if !bin.future && ((bin.total > 0 && width >= CGFloat(max(6,label.count)*7+9)) || active) {
+                if !bin.future && ((value > 0 && width >= CGFloat(max(6,label.count)*7+9)) || active) {
                     Text(label).font(.caption.weight(.semibold)).fixedSize()
                         .foregroundStyle(peak ? Color.indigo : Color.primary)
                         .padding(.horizontal,4).padding(.vertical,2)
                         .background(T.layer2,in:RoundedRectangle(cornerRadius:4))
                         .offset(x:active ? edgeOffset(index,width:width,label:label) : 0,y:-height-3)
                 }
-            }.frame(width:width,height:148)
+            }.frame(width:width,height:120)
             Color.clear.frame(width:width,height:16).overlay {
                 if tick {
                     Text(bin.tick).font(.caption).fixedSize()
@@ -268,7 +324,7 @@ struct TokenTrendChart: View {
         }
         .accessibilityElement(children:.ignore)
         .accessibilityAction { if !bin.future { cursor.pinned = cursor.pinned == index ? nil : index } }
-        .accessibilityLabel(bin.future ? "\(index) 点，尚未到达" : description(index))
+        .accessibilityLabel(bin.future ? "\(index) 点，尚未到达" : description(index,plot))
     }
 
     private func edgeOffset(_ index:Int,width:CGFloat,label:String) -> CGFloat {

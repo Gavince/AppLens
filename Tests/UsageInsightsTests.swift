@@ -23,6 +23,22 @@ import Foundation
         precondition(info.quotes.count == 1 && info.totals.count == 2 && info.low == 0.48)
         precondition(info.comparison?.contains("暂无") == true)
         precondition(info.requests == 1 && abs(info.coverage - 2.0/3) < 0.00001)
+        func ranks(_ name:String) -> [UsageRank] {
+            UsageRank.group(events,by:name,prices:[:]) { _,_ in nil }
+        }
+        for dimension in ["工具与 API","模型","工作目录"] {
+            precondition(ranks(dimension).reduce(0) { $0 + $1.tokens } == info.counts.total)
+        }
+        let tools = ranks("工具与 API")
+        precondition(tools.count == 2 && ranks("模型").count == 2)
+        for descending in [true,false] {
+            let ordered = UsageRank.sorted(tools,column:"参考成本",descending:descending)
+            precondition(ordered.first?.amount == "$0.48" && ordered.last?.amount == "—")
+        }
+        precondition(UsageRank.sorted(tools,column:"Token",descending:true).first?.id == "Grok API")
+        precondition(UsageRank.sorted(tools,column:"占比",descending:false).first?.id == "Codex")
+        let folders = ranks("工作目录")
+        precondition(folders.count == 1 && folders.first?.amount == "$0.48*" && folders.first?.id == "未知目录")
         print("Usage insights fixtures passed")
     }
 }

@@ -336,10 +336,9 @@ extension ContentView {
         let mb = monitor.memBreakdown
         let memSegments: [StorageSegment] = [
             StorageSegment(id: "active", label: "活跃内存", bytes: mb.active, color: T.blue),
-            StorageSegment(id: "wired", label: "联动内存", bytes: mb.wired, color: T.amber),
+            StorageSegment(id: "wired", label: "固定内存", bytes: mb.wired, color: T.amber),
             StorageSegment(id: "compressed", label: "已压缩", bytes: mb.compressed, color: T.purple)
         ]
-        let topMem = monitor.groups.sorted { $0.rss > $1.rss }.prefix(5)
         let appMemTotal = monitor.groups.reduce(0) { $0 + $1.rss }
         let reclaimable = monitor.reclaimableForTraining
         let reclaimableTotal = reclaimable.reduce(0) { $0 + $1.rss }
@@ -440,9 +439,9 @@ extension ContentView {
                     SegmentedStorageBar(total: mb.total, segments: memSegments)
                     VStack(spacing: 5) {
                         memLegendRow(T.blue, "活跃内存", mb.active)
-                        memLegendRow(T.amber, "系统联动", mb.wired)
+                        memLegendRow(T.amber, "固定内存", mb.wired)
                         memLegendRow(T.purple, "压缩内存", mb.compressed)
-                        memLegendRow(T.layer3, "可用余量", mb.available)
+                        memLegendRow(T.layer3, "其他与空闲", mb.available)
                     }
                 }
             }
@@ -454,47 +453,18 @@ extension ContentView {
             }
             HStack(spacing: 8) {
                 metric("活跃应用", "\(monitor.groups.count) 个")
-                metric("应用占内存", humanSize(appMemTotal))
+                metric("活跃应用 RSS", liveBytes(appMemTotal))
             }
 
-            if !topMem.isEmpty {
-                Divider().overlay(T.border1)
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("一键减负 · 最占内存")
-                    ForEach(Array(topMem)) { g in
-                        HStack(spacing: 8) {
-                            Button { ui.selectedRunningID = g.id } label: {
-                                HStack(spacing: 8) {
-                                    Image(nsImage: IconCache.icon(forPath: g.path))
-                                        .resizable().frame(width: 18, height: 18)
-                                    Text(g.name).font(.system(size: 12)).foregroundStyle(T.text1).lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text(humanSize(g.rss)).font(.system(size: 11, weight: .semibold))
-                                        .monospacedDigit().foregroundStyle(T.text2)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Button("退出") {
-                                let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: false)
-                                showToast(ok ? "已发送退出请求：\(g.name)" : "无法退出 \(g.name)", isWarning: !ok)
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
-                            }
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(T.red)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(T.red.opacity(0.10), in: Capsule())
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-
-            Text("点击左侧任意应用可展开查看其内部子进程与 PID 明细。")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
-                .fixedSize(horizontal: false, vertical: true)
+            Divider().overlay(T.border1)
+            sectionTitle("采样解读")
+            Text(monitor.memoryAssessment.detail)
+            Text(String(format: "平均负载（1 / 5 / 15 分钟）\n%.2f   /   %.2f   /   %.2f", monitor.load1, monitor.load5, monitor.load15))
+                .monospacedDigit()
+            Text("整机 CPU 以全部核心为 100%。进程 CPU 按单核计算。RSS 可能重复计入共享内存，无法直接推算退出后可释放的空间。")
+                .font(.caption).foregroundStyle(T.text2)
+            Text("选择应用查看子进程，选择单个进程查看工作目录与监听端口。")
+                .font(.caption).foregroundStyle(T.text2)
         }
     }
 
@@ -586,11 +556,41 @@ extension ContentView {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label).font(.system(size: 11)).foregroundStyle(T.text2)
             Spacer()
-            Text(humanSize(bytes)).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(T.text1)
+            Text(liveBytes(bytes)).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(T.text1)
         }
     }
 
+    @ViewBuilder
     func runningDetail(_ g: RunningGroup) -> some View {
+        if g.individual, let child = g.children.first {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(child.name).font(.headline)
+                    Spacer()
+                    processPinButton(child)
+                    Button { ui.selectedRunningID = nil } label: { Image(systemName: "xmark") }
+                }
+                Text("PID \(child.pid)").monospacedDigit()
+                HStack {
+                    metric("CPU · 单核", String(format: "%.1f%%", child.cpu))
+                    metric("内存 RSS", liveBytes(child.rss))
+                }
+                ProcessLocation(child: child, ports: inv.ports, scanning: inv.scanningPorts,
+                                projects: development.snapshot.index.projects.values.map(\.id),
+                                refresh: { inv.scanPorts() },
+                                openProject: { path in
+                                    navigate(.projects)
+                                    workspace.selection = path
+                                    ui.query = path
+                                })
+                    .id(g.id)
+            }
+        } else {
+            applicationDetail(g)
+        }
+    }
+
+    private func applicationDetail(_ g: RunningGroup) -> some View {
         let memShare = monitor.memTotal > 0 ? Double(g.rss) / Double(monitor.memTotal) * 100 : 0
         return VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 10) {
@@ -610,8 +610,8 @@ extension ContentView {
             }
 
             HStack(spacing: 8) {
-                metric("瞬时 CPU", String(format: "%.1f%%", g.cpu))
-                metric("占用内存", humanSize(g.rss))
+                metric("CPU · 单核", String(format: "%.1f%%", g.cpu))
+                metric("内存 RSS", liveBytes(g.rss))
             }
 
             metaRow("应用路径", g.path)
@@ -640,10 +640,17 @@ extension ContentView {
                                         .font(.system(size: 10, weight: .medium)).monospacedDigit()
                                         .foregroundStyle(T.blue)
                                 }
-                                Text(humanSize(child.rss))
+                                Text(liveBytes(child.rss))
                                     .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
                                     .foregroundStyle(T.text2)
                                     .frame(width: 54, alignment: .trailing)
+                                Button {
+                                    ui.individualProcesses = true
+                                    ui.liveFilter = .all
+                                    ui.query = String(child.pid)
+                                    ui.selectedRunningID = child.liveID
+                                } label: { Image(systemName: "chevron.right") }
+                                .buttonStyle(.plain).help("查看进程详情")
                                 processPinButton(child)
                             }
                         }
@@ -779,26 +786,105 @@ extension ContentView {
     // MARK: - Ports Context Inspector
 
     var portsGuideRail: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("服务与端口")
-            SurfaceCard(padding: 13) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("确认本地服务是否响应")
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
-                    Text("筛选 AI 服务并选中一项，手动检查本机接口。端口号只是线索。Ollama 可查看已加载模型，兼容接口提供可用模型列表。")
-                        .font(.system(size: 11.5)).foregroundStyle(T.text2)
-                        .fixedSize(horizontal: false, vertical: true)
+        let groups = Dictionary(grouping: inv.ports, by: \.pid)
+        let ranked = groups.values.compactMap { $0.first }.filter { $0.rss != nil }
+            .sorted { ($0.rss ?? 0) > ($1.rss ?? 0) }
+        return VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("服务分布 · \(groups.count) 个进程")
+            ForEach([ServiceKind.ai, .dev, .database, .system, .other], id: \.rawValue) { kind in
+                let count = inv.ports.filter { $0.kind == kind }.count
+                if count > 0 {
+                    HStack {
+                        Label(kind.rawValue, systemImage: kind.icon).frame(width: 100, alignment: .leading)
+                        ProgressView(value: Double(count), total: Double(max(inv.ports.count,1)))
+                        Text(String(count)).monospacedDigit()
+                    }
                 }
             }
-            SurfaceCard(padding: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("绑定地址区别")
-                        .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(T.text2)
-                    Text("• 仅本机（127.0.0.1 / ::1）：只能本机访问，较安全。\n• 对外监听（* / 0.0.0.0）：其他设备可能可以访问，取决于网络和防火墙。")
-                        .font(.system(size: 11)).foregroundStyle(T.text3)
-                        .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            sectionTitle("内存排行 · 每个进程计一次")
+            ForEach(Array(ranked.prefix(5))) { item in
+                Button { focusPort(item) } label: {
+                    HStack {
+                        Text(item.displayName).lineLimit(1)
+                        Text(":" + String(item.port)).foregroundStyle(T.blue)
+                        Spacer()
+                        Text(liveBytes(item.rss ?? 0)).monospacedDigit()
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Divider()
+            sectionTitle("监听变化 · 本次运行")
+            if inv.serviceTimeline.events.isEmpty { Text("尚未观察到变化").foregroundStyle(T.text2) }
+            ForEach(inv.serviceTimeline.events) { event in
+                HStack {
+                    Image(systemName: event.added ? "plus.circle" : "minus.circle")
+                        .foregroundStyle(event.added ? T.green : T.amber)
+                    Text(event.label)
+                    Spacer()
+                    Text(event.time.formatted(date: .omitted, time: .standard)).foregroundStyle(T.text2)
+                }.font(.caption)
+            }
+            Text("仅比较采样快照，监听消失无法证明进程崩溃。保留最近 100 条，退出后清除。").font(.caption).foregroundStyle(T.text2)
+        }
+    }
+
+    func inspectServiceProcess(_ item: PortItem, pin: Bool) {
+        guard let birth = item.birth, ProcessReading.read(pid: item.pid)?.identity.birthKey == birth else {
+            showToast("进程已变化或不可读取", isWarning: true)
+            inv.scanPorts()
+            return
+        }
+        let name = item.executable.isEmpty ? item.processName : URL(fileURLWithPath: item.executable).lastPathComponent
+        let child = ChildProcess(pid: item.pid, name: name, cpu: item.cpu ?? 0,
+                                 rss: item.rss ?? 0, sampledAt: inv.serviceTimeline.updated ?? Date())
+        navigate(.processes)
+        ui.individualProcesses = true
+        ui.liveFilter = .all
+        ui.query = String(item.pid)
+        ui.selectedRunningID = child.liveID
+        if pin { pinProcess(child) }
+        monitor.tick()
+    }
+
+    private func serviceResources(_ item: PortItem) -> some View {
+        let samples = inv.serviceTimeline.samples[item.id] ?? []
+        let cpu = zip(samples, samples.dropFirst()).compactMap { $1.cpuPercent(since: $0) }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                metric("CPU · 单核", item.cpuText)
+                metric("内存 RSS", item.rss.map(liveBytes) ?? "—")
+            }
+            if samples.count > 2 {
+                HStack {
+                    Sparkline(values: cpu, color: T.blue)
+                    Sparkline(values: samples.map { Double($0.residentBytes) }, color: T.teal)
+                }.frame(height: 30)
+                Text("最近 \(samples.count) 次采样 · 独立纵轴").font(.caption).foregroundStyle(T.text2)
+            }
+            metaRow("进程运行时间", item.age)
+            if let path = item.directory {
+                metaRow("工作目录", path)
+                Button("在访达中打开目录") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                if let project = item.project(in: serviceProjectPaths) {
+                    Button("查看项目 · " + URL(fileURLWithPath: project).lastPathComponent) {
+                        navigate(.projects)
+                        workspace.selection = project
+                        ui.query = project
+                    }
                 }
             }
+            ForEach(development.snapshot.entries.filter { $0.pids.contains(item.pid) }) { env in
+                Button("查看环境 · " + env.source + " " + env.version) {
+                    navigate(.environment)
+                    development.kind = .environment
+                    development.selection = env.id
+                }
+            }
+            HStack {
+                Button("查看进程") { inspectServiceProcess(item, pin: false) }
+                Button("固定监控") { inspectServiceProcess(item, pin: true) }
+            }.disabled(item.birth == nil)
         }
     }
 
@@ -813,7 +899,7 @@ extension ContentView {
                     .background(T.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.processName).font(.system(size: 14, weight: .semibold)).foregroundStyle(T.text1)
-                    Text(item.serviceHint ?? "TCP 监听服务")
+                    Text(item.verifiedInterface.map { "上次验证 · " + $0 } ?? item.serviceHint ?? item.kind.rawValue)
                         .font(.system(size: 11)).foregroundStyle(T.text2)
                 }
                 Spacer()
@@ -824,14 +910,26 @@ extension ContentView {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                if let bytes = item.rss { metaRow("进程驻留内存", humanSize(bytes)) }
+                serviceResources(item)
                 metaRow("端口号", String(item.port))
+                if !item.executable.isEmpty { metaRow("可执行文件", item.executable) }
                 metaRow("进程 PID", "#\(String(item.pid))")
                 metaRow("运行用户", item.user)
-                metaRow("监听地址", "\(item.bindAddress)（\(item.isLocalOnly ? "仅本机" : "非回环监听")）")
+                metaRow("监听地址", "\(item.addresses.joined(separator: " · "))（\(item.isLocalOnly ? "仅本机" : "非回环监听")）")
             }
 
-            if item.service != nil { ServiceCheck(item: item).id(item.id + String(item.birth ?? 0)) }
+            if item.isWebLike || item.kind == .dev {
+                ServiceCheck(item: item, checked: { label in
+                    if let index = inv.ports.firstIndex(where: { $0.id == item.id && $0.addresses == item.addresses }) {
+                        inv.ports[index].verifiedInterface = label
+                    }
+                }, openModel: { name in
+                    navigate(.models)
+                    ui.modelScope = "全部"
+                    ui.modelProviderFilter = nil
+                    ui.query = name
+                }).id(item.id + item.endpoint)
+            }
             HStack(spacing: 8) {
                 if item.isWebLike {
                     Button("浏览器打开") {
@@ -849,22 +947,15 @@ extension ContentView {
 
             Divider().overlay(T.border1)
 
-            VStack(spacing: 8) {
-                Button {
-                    confirmServiceStop(item, signal: SIGINT)
-                } label: {
-                    Label("优雅停止 (SIGINT / Ctrl+C)", systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(GhostButtonStyle())
-
-                Button {
-                    confirmServiceStop(item, signal: SIGKILL)
-                } label: {
-                    Label("强制释放端口 (SIGKILL)", systemImage: "xmark.octagon")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(GhostButtonStyle(destructive: true))
+            if !item.systemService {
+                HStack {
+                    Button("停止服务") { confirmServiceStop(item, signal: SIGTERM) }
+                    Menu("更多") {
+                        Button("中断进程 (SIGINT)") { confirmServiceStop(item, signal: SIGINT) }
+                        Button("强制结束进程 (SIGKILL)") { confirmServiceStop(item, signal: SIGKILL) }
+                    }.fixedSize()
+                }.disabled(item.birth == nil || inv.portScanFailed)
+                Text("停止进程会影响其全部监听端口。").font(.caption).foregroundStyle(T.text2)
             }
         }
     }

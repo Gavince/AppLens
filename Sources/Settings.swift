@@ -15,6 +15,7 @@ private final class IgnoreCounts: ObservableObject {
 }
 
 struct SettingsView: View {
+    @AppStorage("lensGlass") private var glassEnabled = true
     @AppStorage("appAppearanceMode") private var appearanceMode = AppAppearanceMode.system.rawValue
     @AppStorage("appAccentTheme") private var accentTheme = AppAccentTheme.system.rawValue
     @AppStorage("appFontScale") private var fontScale = AppFontScale.standard.rawValue
@@ -27,9 +28,12 @@ struct SettingsView: View {
     @AppStorage("suggestionStaleDays") private var staleDays = 90
     @AppStorage("suggestionMinMB") private var suggestionMinMB = 300
     @AppStorage("orphanMinMB") private var orphanMinMB = 20
-    @AppStorage("showMenuBarExtra") private var showMenuBarExtra = false
+    @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
+    @AppStorage("menuIndicator") private var indicator = ""
+    @AppStorage("showMenuBarStats") private var showMenuBarStats = false
 
     @StateObject private var counts = IgnoreCounts()
+    @ObservedObject private var updater = AppUpdater.shared
 
     var body: some View {
         TabView {
@@ -48,6 +52,8 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section("界面外观") {
+                Toggle("毛玻璃效果",isOn:$glassEnabled)
+                    .help("为卡片与导航区域添加半透明材质。开启系统的降低透明度或增强对比度时自动使用实色。")
                 Picker("外观模式", selection: $appearanceMode) {
                     ForEach(AppAppearanceMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
@@ -117,13 +123,14 @@ struct SettingsView: View {
                     }
                     Spacer()
                     Button("恢复默认") {
+                        glassEnabled = true
                         appearanceMode = AppAppearanceMode.system.rawValue
                         accentTheme = AppAccentTheme.system.rawValue
                         fontScale = AppFontScale.standard.rawValue
                         fontDesign = AppFontDesignChoice.standard.rawValue
                     }
                     .controlSize(.small)
-                    .disabled(appearanceMode == AppAppearanceMode.system.rawValue
+                    .disabled(glassEnabled && appearanceMode == AppAppearanceMode.system.rawValue
                               && accentTheme == AppAccentTheme.system.rawValue
                               && fontScale == AppFontScale.standard.rawValue
                               && fontDesign == AppFontDesignChoice.standard.rawValue)
@@ -131,7 +138,11 @@ struct SettingsView: View {
             }
 
             Section("通用与通知") {
-                Toggle("在顶部菜单栏显示轻量状态图标", isOn: $showMenuBarExtra)
+                Toggle("在菜单栏显示 MacLens（最小化后保留）", isOn: $showMenuBarExtra)
+                Picker("菜单栏显示",selection:Binding(get:{ indicator.isEmpty ? (showMenuBarStats ? "内存与 CPU" : "仅图标") : indicator },set:{ indicator = $0 })) {
+                    ForEach(["仅图标","CPU","内存","内存与 CPU","今日 Token","Codex 额度"],id:\.self) { Text($0).tag($0) }
+                }
+                    .disabled(!showMenuBarExtra)
                 Picker("Token 数字显示", selection: $tokenNotation) {
                     ForEach(TokenNotation.allCases, id: \.self) { n in
                         Text(n.rawValue).tag(n)
@@ -139,6 +150,27 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Toggle("单日 Token 用量突增提醒（达昨日同期 2 倍且 ≥ 1M）", isOn: $usageSpike)
+            }
+
+            Section("关于与更新") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MacLens v\(updater.currentVersion)").font(T.Font.bodyMedium)
+                        Text(updater.status.isEmpty ? "从 GitHub Releases 检查最新版本" : updater.status)
+                            .font(T.Font.caption).foregroundStyle(updater.available != nil ? T.green : T.text2)
+                    }
+                    Spacer()
+                    if updater.checking {
+                        ProgressView().controlSize(.small)
+                    } else if let rel = updater.available {
+                        Button("下载 v\(rel.version)") {
+                            NSWorkspace.shared.open(rel.downloadURL ?? rel.pageURL)
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                    } else {
+                        Button("检查更新") { updater.check(userInitiated: false) }
+                    }
+                }
             }
         }
         .formStyle(.grouped)

@@ -15,7 +15,7 @@ extension ContentView {
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(T.text1)
                         Text("硬件档案与本地推理评估")
-                            .font(.system(size: 12))
+                            .font(T.Font.bodyMedium)
                             .foregroundStyle(T.text2)
                     }
                     Spacer()
@@ -35,7 +35,7 @@ extension ContentView {
                     .buttonStyle(PrimaryButtonStyle()).disabled(inv.loadingMacProfile || inv.scanningHardware)
 
                     Button { inv.loadMacProfile() } label: {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                        Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
                     }
                     .buttonStyle(GhostButtonStyle())
                     .disabled(inv.loadingMacProfile)
@@ -55,11 +55,11 @@ extension ContentView {
                                 Text(swapHigh
                                      ? "Swap 已占用 \(humanSize(monitor.swapUsed))，建议检查内存压力"
                                      : "Macintosh HD 可用空间偏低（\(humanSize(inv.disk.available))）")
-                                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
+                                    .font(T.Font.cardTitle).foregroundStyle(T.text1)
                                 Text(swapHigh
                                      ? "在运行状态中查看高内存进程和当前负载。"
                                      : "建议保留 15%–20% 可用空间以维持 APFS 与 SSD 最佳性能。")
-                                    .font(.system(size: 11)).foregroundStyle(T.text2)
+                                    .font(T.Font.caption).foregroundStyle(T.text2)
                             }
                             Spacer()
                             if swapHigh {
@@ -76,6 +76,9 @@ extension ContentView {
                         }
                     }
                 }
+
+                // Proactive AI-developer insights strip (connects the 5 core MacLens questions)
+                macInsightsStrip
 
                 machineIdentity(p, memory:memGB)
                 HStack {
@@ -197,7 +200,7 @@ extension ContentView {
                             Spacer()
                             let installedCount = p.devTools.filter { $0.installed }.count
                             Text("已检测到 \(installedCount) / \(p.devTools.count) 项")
-                                .font(.system(size: 11)).foregroundStyle(T.text3)
+                                .font(T.Font.caption).foregroundStyle(T.text3)
                         }
 
                         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10),
@@ -206,14 +209,14 @@ extension ContentView {
                             ForEach(p.devTools) { tool in
                                 HStack(spacing: 10) {
                                     Image(systemName: tool.installed ? "checkmark.circle.fill" : "minus.circle")
-                                        .font(.system(size: 13))
+                                        .font(T.Font.body)
                                         .foregroundStyle(tool.installed ? T.green : T.text3)
                                     VStack(alignment: .leading, spacing: 1.5) {
                                         Text(tool.name)
-                                            .font(.system(size: 12, weight: .semibold))
+                                            .font(T.Font.bodyMedium.weight(.semibold))
                                             .foregroundStyle(tool.installed ? T.text1 : T.text3)
                                         Text(tool.detail)
-                                            .font(.system(size: 10))
+                                            .font(T.Font.micro)
                                             .foregroundStyle(T.text2)
                                             .lineLimit(1)
                                     }
@@ -225,7 +228,7 @@ extension ContentView {
                                             showToast("已复制路径：\(tool.path)")
                                         } label: {
                                             Image(systemName: "doc.on.doc")
-                                                .font(.system(size: 10))
+                                                .font(T.Font.micro)
                                                 .foregroundStyle(T.text3)
                                         }
                                         .buttonStyle(.plain)
@@ -312,15 +315,67 @@ extension ContentView {
         }
     }
 
+    @ViewBuilder private var macInsightsStrip: some View {
+        let cards: [(id: String, icon: String, color: Color, title: String, detail: String, page: LensPage)] = {
+            let lowCodex = QuotaState.shared.quota?.windows.first { $0.usedPercent >= 80 && ($0.resetsAt ?? .infinity) > Date().timeIntervalSince1970 }
+            let devPorts = inv.ports.filter { $0.kind != .system }.count
+            let reclaimBytes = inv.orphans.reduce(Int64(0)) { $0 + $1.size } + inv.projectArtifacts.reduce(Int64(0)) { $0 + $1.size }
+            let todayTokens = TokenStore.shared.today
+
+            var list: [(id: String, icon: String, color: Color, title: String, detail: String, page: LensPage)] = []
+            if let low = lowCodex {
+                list.append(("quota", "gauge.with.dots.needle.50percent", low.usedPercent >= 90 ? T.red : T.amber,
+                             "Codex \(low.title)剩余 \(Int(max(0, 100 - low.usedPercent)))%", "点击查看订阅额度与重置时间", .usage))
+            } else if todayTokens > 0 {
+                list.append(("tokens", "chart.bar.fill", T.blue,
+                             "今日 Token · \(TokenNotation.compact.display(todayTokens))", "跨工具本机用量与成本估算", .usage))
+            }
+            if devPorts > 0 {
+                list.append(("ports", "network", T.teal,
+                             "\(devPorts) 个本地开发/AI 服务监听中", "查看监听端口、CPU 与关联项目", .services))
+            }
+            if reclaimBytes >= 1_000_000_000 {
+                list.append(("space", "internaldrive", T.amber,
+                             "发现 \(humanSize(reclaimBytes)) 可审阅空间", "含卸载残留与项目依赖缓存", .overview))
+            }
+            return list
+        }()
+
+        if !cards.isEmpty {
+            HStack(spacing: 12) {
+                ForEach(cards, id: \.id) { card in
+                    Button { navigate(card.page) } label: {
+                        SurfaceCard(padding: T.Space.compactCard) {
+                            HStack(spacing: 10) {
+                                Image(systemName: card.icon)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(card.color)
+                                    .frame(width: 28, height: 28)
+                                    .background(card.color.opacity(0.12), in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(card.title).font(T.Font.bodyMedium).foregroundStyle(T.text1).lineLimit(1)
+                                    Text(card.detail).font(T.Font.caption).foregroundStyle(T.text2).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").font(T.Font.micro.weight(.semibold)).foregroundStyle(T.text3)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
     private func cardHeader(_ icon: String, _ tint: Color, _ title: String) -> some View {
         HStack(spacing: 7) {
             Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(T.Font.caption.weight(.semibold))
                 .foregroundStyle(tint)
                 .frame(width: 22, height: 22)
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(T.Font.cardTitle)
                 .foregroundStyle(T.text1)
         }
     }
@@ -328,11 +383,11 @@ extension ContentView {
     private func specRow(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(k)
-                .font(.system(size: 11))
+                .font(T.Font.caption)
                 .foregroundStyle(T.text3)
                 .frame(width: 82, alignment: .leading)
             Text(v)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(T.Font.bodyMedium)
                 .foregroundStyle(T.text1)
                 .textSelection(.enabled)
                 .fixedSize(horizontal:false,vertical:true)

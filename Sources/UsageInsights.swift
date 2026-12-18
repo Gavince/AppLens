@@ -37,8 +37,16 @@ struct UsageInsights {
             return prefix + (delta == 0 ? " 持平" : (delta > 0 ? " ↑ " : " ↓ ") +
                 abs(delta).formatted(.percent.precision(.fractionLength(1))))
         }
+        let priced = Self.quoteGroups(grouped,sums:sums,prices:prices,cost:cost)
+        quotes = priced
+        low = priced.values.reduce(0) { $0 + $1.lowerBound }
+        high = priced.values.reduce(0) { $0 + $1.upperBound }
+    }
+
+    static func quoteGroups(_ grouped:[String:[TokenEvent]], sums:[String:TokenCounts],
+                            prices:[String:[String]], cost:(String,TokenCounts) -> ClosedRange<Double>?) -> [String:ClosedRange<Double>] {
         // Grok context thresholds apply to each request, not the aggregated model.
-        let priced = grouped.compactMapValues { rows -> ClosedRange<Double>? in
+        return grouped.compactMapValues { rows -> ClosedRange<Double>? in
             guard let first = rows.first, let counts = sums[first.priceKey] else { return nil }
             if APIProvider.identify(first.model) != .grok || prices[first.priceKey] != nil {
                 return cost(first.priceKey,counts)
@@ -50,9 +58,6 @@ struct UsageInsights {
             }
             return sum...sum
         }
-        quotes = priced
-        low = priced.values.reduce(0) { $0 + $1.lowerBound }
-        high = priced.values.reduce(0) { $0 + $1.upperBound }
     }
 
     static func previous(_ period: TokenLedger.Period, now: Date, calendar: Calendar = .current) -> DateInterval? {

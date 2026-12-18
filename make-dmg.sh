@@ -14,7 +14,7 @@ for arg in "$@"; do
 done
 VERSION="${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)}"
 
-APP_NAME="AppLens"
+APP_NAME="MacLens"
 OUT="build/${APP_NAME}-${VERSION}.dmg"
 STAGE=".build/dmg"
 

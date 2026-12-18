@@ -54,7 +54,7 @@ extension ContentView {
                     if inv.scanningModels {
                         ProgressView().controlSize(.regular)
                         Text("正在盘点本地 AI 模型与数据集…")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(T.Font.body.weight(.medium))
                     } else {
                         Label(inv.localModels.isEmpty ? "暂未检测到本地 AI 模型或数据集" : "当前筛选下没有匹配项",
                               systemImage: "brain.head.profile")
@@ -80,7 +80,7 @@ extension ContentView {
 
     private var modelsTopBar: some View {
         HStack(spacing: 9) {
-            Text("模型管理").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("模型管理").font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
 
             Spacer()
             WeightAuditButton(items:inv.localModels).disabled(inv.scanningModels || inv.localModels.isEmpty)
@@ -96,7 +96,7 @@ extension ContentView {
             .fixedSize()
             .disabled(inv.scanningModels)
             Button { inv.scanLocalModels() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
             }
             .buttonStyle(GhostButtonStyle())
             .disabled(inv.scanningModels)
@@ -119,7 +119,7 @@ extension ContentView {
                     .foregroundStyle(T.text2)
             }
         }
-        .font(.system(size: 11.5))
+        .font(T.Font.caption)
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
     }
@@ -213,7 +213,7 @@ extension ContentView {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(item.displayName)
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(T.text1)
+                        .font(T.Font.cardTitle).foregroundStyle(T.text1)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 HStack(spacing:6) {
@@ -275,7 +275,7 @@ extension ContentView {
     private var modelsBatchBar: some View {
         HStack(spacing: 10) {
             Text("已勾选 \(modelSelectionCount) 项模型/数据集 · \(humanSize(modelSelectionSize))")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+                .font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Spacer()
             Button("取消勾选") { for i in inv.localModels.indices { inv.localModels[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())

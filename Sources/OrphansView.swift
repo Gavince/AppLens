@@ -35,7 +35,7 @@ extension ContentView {
                     if inv.scanningOrphans {
                         ProgressView().controlSize(.regular)
                         Text(inv.orphanStatus.isEmpty ? "正在扫描残留目录…" : inv.orphanStatus)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(T.Font.body.weight(.medium))
                     } else {
                         Label(inv.orphans.isEmpty ? "资料库很干净" : "当前筛选下没有匹配项",
                               systemImage: inv.orphans.isEmpty ? "checkmark.seal" : "magnifyingglass")
@@ -63,9 +63,9 @@ extension ContentView {
 
     private var orphanHeader: some View {
         HStack(spacing: 9) {
-            Text("卸载残留").font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+            Text("卸载残留").font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Text("\(filteredOrphans.count) 项 · 共 \(humanSize(filteredOrphans.reduce(0) { $0 + $1.size }))")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
+                .font(T.Font.caption).foregroundStyle(T.text3)
             Spacer(minLength: 6)
             Button("只选应用残留") {
                 for i in inv.orphans.indices where inv.orphans[i].kind == .app {
@@ -74,7 +74,7 @@ extension ContentView {
             }
             .buttonStyle(GhostButtonStyle())
             Button { inv.scanOrphans() } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
             }
             .buttonStyle(GhostButtonStyle())
             .disabled(inv.scanningOrphans)
@@ -132,9 +132,9 @@ extension ContentView {
                 .foregroundStyle(tint.opacity(0.8))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
+                Text(item.name).font(T.Font.bodyMedium).foregroundStyle(T.text1)
                     .lineLimit(1).truncationMode(.middle)
-                Text("~/Library/\(item.parent)").font(.system(size: 10)).foregroundStyle(T.text3).lineLimit(1)
+                Text("~/Library/\(item.parent)").font(T.Font.micro).foregroundStyle(T.text3).lineLimit(1)
             }
             Spacer(minLength: 8)
             Text(item.kind.rawValue)
@@ -143,7 +143,7 @@ extension ContentView {
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(tint.opacity(0.12), in: Capsule())
             Text(humanSize(item.size))
-                .font(.system(size: 11.5, weight: .semibold)).monospacedDigit().foregroundStyle(T.text1)
+                .font(T.Font.caption.weight(.semibold)).monospacedDigit().foregroundStyle(T.text1)
                 .frame(width: 66, alignment: .trailing)
         }
         .padding(.horizontal, 6).padding(.vertical, 5)
@@ -169,7 +169,7 @@ extension ContentView {
     private var orphanBar: some View {
         HStack(spacing: 10) {
             Text("已勾选 \(orphanSelectionCount) 项 · \(humanSize(orphanSelectionSize))")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
+                .font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
             Spacer()
             Button("取消勾选") { for i in inv.orphans.indices { inv.orphans[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())

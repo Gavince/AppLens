@@ -45,28 +45,71 @@ struct QuotaHistory:View {
     }
 }
 
+extension QuotaSample {
+    static func lowest(_ samples:[QuotaSample],now:Date) -> QuotaSample? {
+        samples.filter { (0..<20).contains($0.percent) && ($0.reset ?? .distantFuture) > now &&
+            ($0.title.hasSuffix("每周") || $0.title.hasSuffix("5 小时")) }
+            .min { $0.percent < $1.percent }
+    }
+}
+
 struct MenuQuota:View {
     @ObservedObject private var codex = QuotaState.shared
     @ObservedObject private var agy = AntigravityState.shared
-    var body:some View {
-        VStack(alignment:.leading,spacing:4) {
-            if let date = codex.updated {
-                line("Codex",date,codex.samples)
-            }
-            if let date = agy.updated {
-                line("Antigravity",date,agy.samples)
-            }
-        }.font(.caption)
-    }
-    private func line(_ name:String,_ date:Date,_ samples:[QuotaSample]) -> some View {
-        let lowest = samples.filter{$0.date >= date && ($0.reset ?? .distantFuture) > Date()}.min{$0.percent < $1.percent}
-        return VStack(alignment:.leading) {
-            if let lowest {
-                Text(name + " · " + lowest.title + String(format:" 剩余 %.1f%%",lowest.percent))
-                    .foregroundStyle(lowest.percent <= 10 ? Color.red : .primary)
-                Text("采样 " + date.formatted()).foregroundStyle(.secondary)
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            let c = latest(codex.samples, codex.updated)
+            let a = latest(agy.samples, agy.updated)
+            if !c.isEmpty || !a.isEmpty {
+                VStack(spacing: 7) {
+                    HStack {
+                        Text("剩余额度")
+                        Spacer()
+                        Text("5 小时").frame(width: 56, alignment: .trailing)
+                        Text("每周").frame(width: 56, alignment: .trailing)
+                    }.font(.caption).foregroundStyle(.secondary)
+                    if !c.isEmpty { row("Codex", c, clock.date) }
+                    ForEach(Array(Set(a.map { group($0) })).sorted(by: { $0.hasPrefix("Gemini") && !$1.hasPrefix("Gemini") || $0.hasPrefix("Gemini") == $1.hasPrefix("Gemini") && $0 < $1 }), id: \.self) { key in
+                        row("AG · " + key.replacingOccurrences(of: "Claude 与 GPT 共享", with: "Claude/GPT"), a.filter { group($0) == key }, clock.date)
+                    }
+                    if let low = QuotaSample.lowest(c+a,now:clock.date) {
+                        let name = c.contains(where:{ $0.id == low.id }) ? "Codex" : group(low).replacingOccurrences(of:"Claude 与 GPT 共享",with:"Claude/GPT")
+                        let window = low.title.hasSuffix("每周") ? "每周" : "5 小时"
+                        let reset = low.reset.map { $0.formatted(.dateTime.month().day().hour().minute()) + " 重置" } ?? "重置时间未知"
+                        Label(name + " " + window + "偏低 · " + reset,systemImage:"exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(low.percent < 10 ? Color.red : .orange)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                }
             }
         }
+    }
+
+    private func group(_ sample: QuotaSample) -> String {
+        sample.title.components(separatedBy: " · ").first ?? sample.title
+    }
+
+    private func latest(_ samples: [QuotaSample], _ date: Date?) -> [QuotaSample] {
+        guard let date else { return [] }
+        return samples.filter { $0.date >= date && (0...100).contains($0.percent) }
+    }
+
+    private func row(_ name: String, _ samples: [QuotaSample], _ now: Date) -> some View {
+        HStack {
+            (name == "Codex" ? AccountIdentity.codex : .antigravity).icon(size:16)
+            Text(name.replacingOccurrences(of:"AG · ",with:"")).lineLimit(1).help(name)
+            Spacer()
+            ForEach(["5 小时", "每周"], id: \.self) { label in
+                let sample = samples.last { $0.title.hasSuffix(label) }
+                let value = sample?.percent ?? 0
+                let valid = sample != nil && (sample?.reset ?? .distantFuture) > now
+                Text(valid ? value.formatted(.number.precision(.fractionLength(0...1))) + "%" : "—")
+                    .fontWeight(.semibold).monospacedDigit()
+                    .foregroundStyle(!valid ? Color.secondary : value < 10 ? .red : value < 20 ? .orange : value < 50 ? .green : .primary)
+                    .frame(width: 56, alignment: .trailing)
+                    .help(sample.map { $0.title + " · " + ($0.reset.map { "重置 " + $0.formatted() } ?? "未提供重置时间") } ?? "暂无数据")
+            }
+        }.font(.system(size: 12))
     }
 }
 

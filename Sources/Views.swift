@@ -29,13 +29,23 @@ func relativeDate(_ d: Date?) -> String {
     return f.localizedString(for: d, relativeTo: Date())
 }
 
-enum ViewMode: String, CaseIterable { case usage, workspace, development, overview, map, list, orphans, largeFiles, projects, models, launch, ports, live, macInfo }
-enum SortKey { case size, leftover, lastUsed, name }
+enum ViewMode: String, CaseIterable { case folders, storageDev, duplicates, usage, workspace, development, overview, map, list, orphans, largeFiles, projects, models, launch, ports, live, macInfo }
+enum SortKey { case total, size, leftover, lastUsed, name }
+enum SoftwareIssueFilter: String, CaseIterable, Identifiable {
+    case updatable = "可更新"
+    case heavyCache = "大缓存 ≥1GB"
+    case duplicates = "多副本"
+    case intel = "Intel 转译"
+    case running = "运行中"
+    case neverUsed = "从未打开"
+    var id: String { rawValue }
+}
 enum LiveSortKey { case memory, cpu, procs, name }
 enum LiveFilter: String, CaseIterable, Identifiable {
     case all = "全部"
-    case heavyMem = "高内存 (>500 MB)"
-    case heavyCPU = "高 CPU (>10%)"
+    case dev = "开发与 AI"
+    case heavyMem = "≥500 MiB"
+    case heavyCPU = "CPU ≥10%"
     case multiProc = "多进程 (≥5)"
     var id: String { rawValue }
 }
@@ -62,6 +72,7 @@ struct ToastMessage: Identifiable, Equatable {
 final class UIState: ObservableObject {
     @Published var selection: String?
     @Published var machineTab = 0
+    @Published var overviewPrivacy = false
     @Published var usagePage: LensPage = .usage
     @Published var usageProject: String?
     @Published var query: String = ""
@@ -75,6 +86,9 @@ final class UIState: ObservableObject {
     @Published var compareStorageWeek = false
     @Published var cleanupPreview: CleanupPreview?
     @Published var showCleanupHistory: Bool = false
+    @Published var showCommandPalette: Bool = false
+    @Published var showRecap: Bool = false
+    @Published var inspectorHidden: Bool = false
     @Published var deleteWithLaunchItems: Bool = false
     @Published var softwareFilter: SoftwareListFilter = .all
     @Published var showSoftwareCoverage = false
@@ -104,11 +118,16 @@ final class UIState: ObservableObject {
     @Published var modelScope = "全部"
     @Published var modelOrder = "占用最大"
     @Published var launchFilter: LaunchFilter = .all
+    @Published var portSort = PortSort.number
+    @Published var portAscending = true
+    @Published var hideSystemServices = false
+    @Published var automaticPorts = true
     @Published var portFilter: PortFilter = .all
     @Published var launchSortKey: LaunchSortKey = .status
     @Published var launchSortAscending: Bool = false
     @Published var liveSortKey: LiveSortKey = .memory
     @Published var liveSortAscending: Bool = false
+    @Published var individualProcesses = false
     @Published var liveFilter: LiveFilter = .all
     @Published var trainingMode: Bool = false
     @Published var showProcessPicker = false
@@ -124,8 +143,9 @@ final class UIState: ObservableObject {
     @Published var selectedRunningID: String? = nil
     // list selection & sorting
     @Published var selected: Set<String> = []
-    @Published var sortKey: SortKey = .size
+    @Published var sortKey: SortKey = .total
     @Published var sortAscending: Bool = false
+    @Published var softwareIssueFilter: SoftwareIssueFilter? = nil
     @Published var batchWithLeftovers = true
     @Published var confirmBatch = false
     @Published var fdaBannerDismissed = false
@@ -134,9 +154,12 @@ final class UIState: ObservableObject {
 struct ContentView: View {
     @StateObject var inv: Inventory
     @StateObject var ui = UIState()
+    @StateObject var explorer = DiskExplorer()
     @StateObject var workspace = ProjectStore()
     @StateObject var development = DevelopmentStore()
     @StateObject var monitor = SystemMonitor()
+    @ObservedObject var appUpdater = AppUpdater.shared
+    @ObservedObject var softwareUpdates = SoftwareUpdateChecker.shared
     @AppStorage("observeOllamaInBackground") var observeOllamaInBackground = false
     @AppStorage("treemapLimit") var treemapLimit = 14
     @AppStorage("monitorInterval") var monitorInterval = 2.5
@@ -153,6 +176,23 @@ struct ContentView: View {
         var list = inv.apps
         if let bf = ui.bucketFilter {
             list = list.filter { bucket(for: $0.lastUsed) == bf }
+        }
+        if let issue = ui.softwareIssueFilter {
+            let copies = Dictionary(grouping: inv.apps.compactMap(\.softwareGroupID), by: { $0 })
+            switch issue {
+            case .updatable:
+                list = list.filter { softwareUpdates.update(for: $0) != nil }
+            case .heavyCache:
+                list = list.filter { $0.leftoverSize >= 1_000_000_000 }
+            case .duplicates:
+                list = list.filter { app in (app.softwareGroupID.flatMap { copies[$0]?.count } ?? 0) > 1 }
+            case .intel:
+                list = list.filter { $0.arch == .intel }
+            case .running:
+                list = list.filter { inv.softwareRunningPaths.contains($0.id) }
+            case .neverUsed:
+                list = list.filter { $0.lastUsed == nil }
+            }
         }
         let q = ui.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return list }
@@ -173,6 +213,11 @@ struct ContentView: View {
         let list = filteredApps
         let asc = ui.sortAscending
         switch ui.sortKey {
+        case .total:
+            return list.sorted {
+                let a = $0.size + $0.leftoverSize, b = $1.size + $1.leftoverSize
+                return asc ? a < b : a > b
+            }
         case .size:
             return list.sorted { asc ? $0.size < $1.size : $0.size > $1.size }
         case .leftover:
@@ -234,6 +279,7 @@ struct ContentView: View {
 
     var searchPrompt: String {
         switch ui.viewMode {
+        case .folders,.storageDev,.duplicates: return "搜索目录或文件"
         case .overview, .map: return "搜索 App、标识符、架构或来源"
         case .list:          return "搜索软件、路径、安装文件或启动项"
         case .orphans:               return "搜索残留目录名或路径"
@@ -245,7 +291,7 @@ struct ContentView: View {
         case .launch:                return "搜索启动项标签、程序路径或归属 App"
         case .ports:                 return "搜索端口号、进程名或服务（如 3000 / Ollama）"
         case .usage: return "搜索工具、模型或工作目录"
-        case .live:                  return "搜索运行中的 App"
+        case .live:                  return "搜索应用、进程名或 PID"
         case .macInfo:               return "搜索 App（自动跳转列表）"
         }
     }
@@ -268,6 +314,9 @@ struct ContentView: View {
     private var contentArea: some View {
         Group {
             switch ui.viewMode {
+            case .folders: diskExplorerArea(compare: false)
+            case .duplicates: diskExplorerArea(compare: true)
+            case .storageDev: developerStorage
             case .overview:   dashboardArea
             case .map:        treemapArea
             case .list:       listArea
@@ -284,12 +333,12 @@ struct ContentView: View {
                     if ui.usageProject != nil && ui.usagePage != .accounts {
                         Button("显示所有项目") { ui.usageProject = nil }
                     }
-                    UsagePanel(store: .shared, openProject:{ path in
+                    UsagePanel(store: .shared, overviewPrivacy:$ui.overviewPrivacy, openProject:{ path in
                         let target = development.snapshot.index.projects.values.map(\.id).filter { path == $0 || path.hasPrefix($0 + "/") }.max { $0.count < $1.count }
                         navigate(.projects)
                         workspace.selection = target
                         ui.query = target ?? path
-                    }, query: ui.query, project: ui.usageProject, page: ui.usagePage, navigate: navigate)
+                    }, query: ui.query, project: ui.usageProject, page: ui.usagePage, navigate: navigate, openRecap: { ui.showRecap = true })
                         .onReceive(TokenStore.shared.$importRevision.dropFirst()) { _ in navigate(.usage) }
                 }
             case .live:       liveArea
@@ -301,6 +350,9 @@ struct ContentView: View {
     var body: some View {
         splitShell
             .modifier(LifecycleAndDialogs(content: self))
+            .onReceive(NotificationCenter.default.publisher(for: MenuDestination.changed)) { _ in applyMenuDestination() }
+            .onReceive(inv.$disk) { explorer.record($0) }
+            .onReceive(Timer.publish(every: 3600, on: .main, in: .common).autoconnect()) { _ in inv.disk = DiskSpace.current() }
             .task(id: "\(ui.viewMode == .models || ui.viewMode == .workspace)-\(development.snapshot.index.revision)-\(development.scanning)-\(inv.scanningModels)") {
                 await updateModelLinks()
             }
@@ -314,24 +366,54 @@ struct ContentView: View {
             sidebarContent
                 .navigationSplitViewColumnWidth(min: 176, ideal: 204, max: 280)
         } detail: {
-            HSplitView {
-                contentArea
-                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                if shouldShowRail {
-                    rail
-                        .frame(minWidth: 290, idealWidth: 336, maxWidth: 380)
-                        .layoutPriority(1)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+            VStack(spacing: 0) {
+                if currentSection == .storage {
+                    HStack {
+                        Spacer()
+                        pageNavigation
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(LensChrome(fallback:T.cardFill.opacity(0.75)))
+                    Divider()
+                }
+                HSplitView {
+                    contentArea
+                        .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                    if shouldShowRail {
+                        rail
+                            .frame(minWidth: 290, idealWidth: 336, maxWidth: 380)
+                            .background(LensChrome(fallback:T.layer1))
+                            .layoutPriority(1)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
             }
+            .background(LensBackdrop().ignoresSafeArea())
             .animation(.snappy(duration: 0.22), value: shouldShowRail)
             .toolbar { toolbar }
-            .searchable(text: $ui.query, placement: .toolbar, prompt: searchPrompt)
+            .searchable(text: currentSection == .usage && ui.overviewPrivacy ? .constant("") : $ui.query, placement: .toolbar, prompt: searchPrompt)
             .navigationTitle(currentSection.rawValue)
         }
         .frame(minWidth: 1000, minHeight: 680)
         .onKeyPress(.escape) { handleEscape() }
         .sheet(isPresented: $ui.showCleanupHistory) { cleanupHistorySheet }
+        .sheet(isPresented: $ui.showCommandPalette) {
+            CommandPaletteSheet(items: paletteItems) { ui.showCommandPalette = false }
+        }
+        .sheet(isPresented: $ui.showRecap) {
+            DeveloperRecapSheet(
+                store: .shared,
+                profile: inv.macProfile,
+                localModelCount: inv.localModels.count
+            ) { ui.showRecap = false }
+        }
+        .sheet(isPresented: $appUpdater.showSheet) {
+            AppUpdateSheet { appUpdater.showSheet = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .macLensNavigate)) { note in
+            if let page = note.object as? LensPage { navigate(page) }
+        }
         .sheet(item: $ui.cleanupPreview) { cleanupPreviewSheet($0) }
         .sheet(item: $ui.softwareRemovalReview, onDismiss: confirmQueuedSoftwareRemoval) { softwareRemovalSheet($0) }
         .background(deleteShortcut)
@@ -428,6 +510,7 @@ struct ContentView: View {
                     if let page = LensPage(rawValue: content.storedPage), page.mode.rawValue == content.storedMode {
                         content.navigate(page)
                     } else if let mode = ViewMode(rawValue: content.storedMode) { content.ui.viewMode = mode }
+                    content.applyMenuDestination()
                     content.inv.scan(includeSpaceSources: true)
                     if content.ui.viewMode == .list { content.inv.enableSoftwareDiscovery() }
                     content.inv.scanLaunchItems()
@@ -609,10 +692,12 @@ struct ContentView: View {
             }
         }
         ToolbarItem(placement: .principal) {
-            pageNavigation
+            if currentSection != .storage { pageNavigation }
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
+                if ui.viewMode == .folders || ui.viewMode == .duplicates { explorer.scan(explorer.root, compare: ui.viewMode == .duplicates); return }
+                if ui.viewMode == .storageDev { inv.scanSpaceSources(); development.refresh(); return }
                 if ui.viewMode == .workspace { refreshWorkspace(); return }
                 if ui.viewMode == .ports { inv.scanPorts(); return }
                 if ui.viewMode == .projects { inv.scanProjectArtifacts(); return }
@@ -636,6 +721,16 @@ struct ContentView: View {
             .help("重新扫描 (⌘R)")
             .keyboardShortcut("r", modifiers: .command)
             .disabled(refreshBusy)
+        }
+        if supportsRail {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { ui.inspectorHidden.toggle() }
+                } label: {
+                    Label(ui.inspectorHidden ? "显示检查器" : "隐藏检查器", systemImage: "sidebar.right")
+                }
+                .help(ui.inspectorHidden ? "显示右侧详情检查器" : "隐藏右侧详情检查器")
+            }
         }
     }
 

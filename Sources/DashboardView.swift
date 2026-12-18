@@ -12,13 +12,15 @@ extension ContentView {
                 }
 
                 diskStorageCard
-                storageDiagnosis
-                if !inv.growingApps.isEmpty {
-                    spaceGrowthSection
+                storageMetrics(storageRoots)
+                if let last = inv.spaceHistory.last {
+                    Text("开发目录最近采样 " + last.date.formatted(date: .abbreviated, time: .shortened) + " · 资产按扫描范围估算，与磁盘分类可能重叠。")
+                        .font(.caption).foregroundStyle(T.text2)
                 }
+                storageDiagnosis
                 reclaimableSection
                 if !inv.devCaches.isEmpty {
-                    devCachesSection
+                    DisclosureGroup("开发缓存与数据 · 查看处理建议") { devCachesSection }
                 }
                 insightsGrid
             }
@@ -37,7 +39,7 @@ extension ContentView {
                 Text(inv.scanning
                      ? "正在扫描 Mac 上的应用与缓存（\(inv.scannedApps)/\(max(inv.totalApps, 1))）…"
                      : "已扫描 \(inv.apps.count) 个应用")
-                    .font(.system(size: 12))
+                    .font(T.Font.bodyMedium)
                     .foregroundStyle(T.text2)
             }
             Spacer()
@@ -47,12 +49,12 @@ extension ContentView {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "clock.badge.checkmark")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(T.Font.caption.weight(.semibold))
                             .foregroundStyle(T.green)
                         Text(inv.totalReclaimedBytes > 0
                              ? "累计清理 \(humanSize(inv.totalReclaimedBytes))"
                              : "清理记录")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(T.Font.caption.weight(.medium))
                             .foregroundStyle(T.text1)
                             .contentTransition(.numericText())
                     }
@@ -69,7 +71,7 @@ extension ContentView {
                         .progressViewStyle(.linear)
                         .frame(width: 110)
                     Text("\(Int(inv.progress * 100))%")
-                        .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        .font(T.Font.caption.weight(.medium)).monospacedDigit()
                         .foregroundStyle(T.text3)
                         .contentTransition(.numericText())
                 }
@@ -81,15 +83,19 @@ extension ContentView {
 
     private var diskStorageCard: some View {
         let disk = inv.disk
-        let appsBytes = totalSize
-        let appDataBytes = inv.apps.reduce(0) { $0 + $1.leftoverSize }
-        let orphanBytes = inv.orphans.reduce(0) { $0 + $1.size }
+        var items = inv.apps.map { StorageRoot(path: $0.id, name: $0.name, bytes: $0.size, page: .apps) }
+        items += inv.apps.flatMap { $0.leftovers.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .map) } }
+        items += inv.orphans.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .orphans) }
+        let roots = StorageRoot.group(items.filter { !$0.path.hasPrefix("/Volumes/") })
+        let appsBytes = roots.filter { $0.page == .apps }.reduce(Int64(0)) { $0 + $1.bytes }
+        let appDataBytes = roots.filter { $0.page == .map }.reduce(Int64(0)) { $0 + $1.bytes }
+        let orphanBytes = roots.filter { $0.page == .orphans }.reduce(Int64(0)) { $0 + $1.bytes }
         let otherUsed = max(0, disk.used - appsBytes - appDataBytes - orphanBytes)
         let segments: [StorageSegment] = [
             StorageSegment(id: "apps", label: "已安装应用", bytes: appsBytes, color: T.blue),
             StorageSegment(id: "appdata", label: "应用数据与缓存", bytes: appDataBytes, color: T.teal),
-            StorageSegment(id: "orphans", label: "已卸载残留", bytes: orphanBytes, color: T.amber),
-            StorageSegment(id: "other", label: "系统与其他文件", bytes: otherUsed, color: Color.gray.opacity(0.42))
+            StorageSegment(id: "orphans", label: "疑似残留", bytes: orphanBytes, color: T.amber),
+            StorageSegment(id: "other", label: "其他与未分类", bytes: otherUsed, color: Color.gray.opacity(0.55))
         ]
         let availPercent = disk.total > 0 ? Int(round(Double(disk.available) / Double(disk.total) * 100)) : 0
         let healthColor: Color = availPercent < 12 ? T.red : (availPercent < 22 ? T.amber : T.green)
@@ -101,7 +107,7 @@ extension ContentView {
                         Image(systemName: "internaldrive.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(T.blue)
-                        Text("Macintosh HD")
+                        Text("启动卷 · 已用 " + String(format: "%.1f%%", disk.usedRatio * 100))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(T.text1)
                     }
@@ -113,48 +119,61 @@ extension ContentView {
                             .contentTransition(.numericText())
                             .foregroundStyle(healthColor)
                         Text("/ 共 \(humanSize(disk.total))")
-                            .font(.system(size: 12))
+                            .font(T.Font.bodyMedium)
                             .foregroundStyle(T.text3)
                     }
                 }
 
-                SegmentedStorageBar(total: disk.total, segments: segments)
+                if appsBytes + appDataBytes + orphanBytes <= disk.used {
+                    SegmentedStorageBar(total: disk.total, segments: segments) { showSpaceCategory($0.id) }
+                } else {
+                    Text("分类估算超过已用空间，可能包含共享块或不同时间的扫描结果。").foregroundStyle(T.amber)
+                }
 
-                HStack(spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 176), alignment: .leading)], alignment: .leading) {
                     ForEach(segments) { seg in
                         if seg.bytes > 0 {
                             HStack(spacing: 5) {
                                 Circle().fill(seg.color).frame(width: 8, height: 8)
                                 Text(seg.label)
-                                    .font(.system(size: 11)).foregroundStyle(T.text2)
+                                    .font(T.Font.caption).foregroundStyle(T.text2)
                                 Text(humanSize(seg.bytes))
-                                    .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                    .font(T.Font.caption.weight(.medium)).monospacedDigit()
                                     .foregroundStyle(T.text1)
-                            }
+                            }.contentShape(Rectangle()).onTapGesture { showSpaceCategory(seg.id) }
                         }
                     }
-                    Spacer()
                 }
+                Text("其他与未分类为已用空间扣除上述估算后的余量，可能包含个人文件、系统和开发资产。").font(.caption).foregroundStyle(T.text2)
             }
+        }
+    }
+
+    private func showSpaceCategory(_ id: String) {
+        switch id {
+        case "apps": showInstalledApps()
+        case "appdata": navigate(.map)
+        case "orphans": navigate(.orphans)
+        default: navigate(.folders)
         }
     }
 
     // MARK: - Space Growth Tracking ("Who grew recently?")
 
-    private var spaceGrowthSection: some View {
+    var spaceGrowthSection: some View {
         let items = Array(inv.growingApps.prefix(5))
         let sinceText = inv.sizeBaseline.map { relativeDate($0.date) } ?? "上次基准"
-        return SurfaceCard(padding: 15, tint: T.amber) {
+        return Group {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     HStack(spacing: 7) {
                         Image(systemName: "chart.line.uptrend.xyaxis")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(T.Font.bodyMedium.weight(.semibold))
                             .foregroundStyle(T.amber)
                             .frame(width: 22, height: 22)
                             .background(T.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        Text("近期体积增长（对比 \(sinceText)）")
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(T.text1)
+                        Text("应用增长 · 独立基准（对比 \(sinceText)）")
+                            .font(T.Font.cardTitle).foregroundStyle(T.text1)
                     }
                     Spacer()
                     Button("重置基准") {
@@ -164,15 +183,15 @@ extension ContentView {
                     .buttonStyle(GhostButtonStyle())
                 }
 
-                HStack(spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 156))]) {
                     ForEach(items) { g in
-                        Button { ui.selection = g.app.id } label: {
+                        Button { showInstalledApps(); ui.selection = g.app.id } label: {
                             HStack(spacing: 8) {
                                 Image(nsImage: IconCache.icon(forPath: g.app.path.path))
                                     .resizable().frame(width: 22, height: 22)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(g.app.name)
-                                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(T.text1)
+                                        .font(T.Font.caption.weight(.medium)).foregroundStyle(T.text1)
                                         .lineLimit(1)
                                     Text("+\(humanSize(g.deltaBytes))")
                                         .font(.system(size: 11, weight: .bold)).monospacedDigit()
@@ -194,42 +213,31 @@ extension ContentView {
     // MARK: - Reclaimable Action Cards
 
     private var reclaimableSection: some View {
-        let cacheBytes = inv.totalCacheSize
+        let cacheBytes = cacheReview.reduce(Int64(0)) { $0 + $1.bytes }
         let staleBytes = suggestions.reduce(0) { $0 + $1.app.size }
         let orphanBytes = inv.orphans.reduce(0) { $0 + $1.size }
-        let totalReclaimable = cacheBytes + staleBytes + orphanBytes
-
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("可安全释放的空间")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(T.text1)
-                if totalReclaimable > 0 {
-                    Text("预计共 \(humanSize(totalReclaimable))")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(T.accent)
-                }
-                Spacer()
-            }
-
+            Text("清理候选").font(.headline)
+            Text("以下为扫描占用。移入废纸篓后仍占用空间，实际释放量取决于共享文件和清空结果。")
+                .font(.callout).foregroundStyle(T.text2)
             HStack(spacing: 12) {
                 reclaimCard(
                     icon: "sparkles",
                     tint: T.green,
                     title: "应用缓存与日志",
                     value: humanSize(cacheBytes),
-                    subtitle: "清理不影响聊天记录、登录态和个人配置",
-                    actionTitle: cacheBytes > 0 ? "一键清理缓存" : "很干净",
+                    subtitle: "较低风险 · 可能需要重新下载或重建",
+                    actionTitle: cacheBytes > 0 ? "预览缓存" : "很干净",
                     actionEnabled: cacheBytes > 0,
                     primary: cacheBytes > 50 * 1024 * 1024
                 ) {
-                    ui.confirmAllCacheCleanup = true
+                    reviewCaches()
                 }
 
                 reclaimCard(
                     icon: "clock.arrow.circlepath",
                     tint: T.amber,
-                    title: "久未使用的应用",
+                    title: "谨慎处理 · 闲置应用",
                     value: suggestions.isEmpty ? "暂无" : "\(suggestions.count) 个 · \(humanSize(staleBytes))",
                     subtitle: "超过 \(suggestionStaleDays) 天未打开，且未在后台运行",
                     actionTitle: suggestions.isEmpty ? "去列表查看" : "全选并查看",
@@ -245,9 +253,9 @@ extension ContentView {
                 reclaimCard(
                     icon: "trash.slash",
                     tint: T.purple,
-                    title: "已卸载应用残留",
+                    title: "疑似卸载残留",
                     value: inv.orphans.isEmpty ? (inv.scanningOrphans ? "扫描中…" : "点击扫描") : "\(inv.orphans.count) 项 · \(humanSize(orphanBytes))",
-                    subtitle: "原应用已卸载，但配置或缓存仍留在资料库中",
+                    subtitle: "需要确认 · 可能仍包含配置和个人数据",
                     actionTitle: inv.orphans.isEmpty ? "扫描残留" : "去清理残留",
                     actionEnabled: !inv.scanningOrphans,
                     primary: false
@@ -267,12 +275,12 @@ extension ContentView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
                     Image(systemName: icon)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(T.Font.cardTitle)
                         .foregroundStyle(tint)
                         .frame(width: 24, height: 24)
                         .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     Text(title)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(T.Font.cardTitle)
                         .foregroundStyle(T.text1)
                 }
 
@@ -285,7 +293,7 @@ extension ContentView {
                     .minimumScaleFactor(0.8)
 
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(T.Font.caption)
                     .foregroundStyle(T.text2)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 30, alignment: .topLeading)
@@ -311,7 +319,7 @@ extension ContentView {
                 HStack(alignment: .firstTextBaseline) {
                     HStack(spacing: 7) {
                         Image(systemName: "hammer.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(T.Font.cardTitle)
                             .foregroundStyle(T.teal)
                             .frame(width: 24, height: 24)
                             .background(T.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -320,11 +328,11 @@ extension ContentView {
                             .foregroundStyle(T.text1)
                     }
                     Text("共 \(humanSize(inv.devCaches.reduce(0) { $0 + $1.size }))")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(T.Font.caption.weight(.medium))
                         .foregroundStyle(T.text3)
                     Spacer()
                     Button { inv.scanDevCaches() } label: {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                        Image(systemName: "arrow.clockwise").font(T.Font.caption)
                     }
                     .buttonStyle(GhostButtonStyle())
                     .disabled(inv.scanningDevCaches)
@@ -337,7 +345,7 @@ extension ContentView {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(item.name)
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(T.Font.bodyMedium)
                                         .foregroundStyle(T.text1)
                                     if !item.safeToTrash {
                                         Text("建议在软件内清理")
@@ -348,13 +356,13 @@ extension ContentView {
                                     }
                                 }
                                 Text(item.note)
-                                    .font(.system(size: 10.5))
+                                    .font(T.Font.micro)
                                     .foregroundStyle(T.text2)
                                     .lineLimit(2)
                             }
                             Spacer(minLength: 8)
                             Text(humanSize(item.size))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(T.Font.bodyMedium.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(T.text1)
                                 .frame(width: 68, alignment: .trailing)
@@ -394,14 +402,14 @@ extension ContentView {
                             .foregroundStyle(T.text1)
                         Spacer()
                         Button("查看体积图") { ui.viewMode = .map }
-                            .font(.system(size: 11))
+                            .font(T.Font.caption)
                             .buttonStyle(.plain)
                             .foregroundStyle(T.accent)
                     }
 
                     if inv.apps.isEmpty {
                         Text(inv.scanning ? "正在扫描应用…" : "暂无应用数据")
-                            .font(.system(size: 12)).foregroundStyle(T.text3)
+                            .font(T.Font.bodyMedium).foregroundStyle(T.text3)
                             .padding(.vertical, 20)
                     } else {
                         let maxSz = max(inv.apps.first?.size ?? 1, 1)
@@ -416,12 +424,12 @@ extension ContentView {
                                         VStack(alignment: .leading, spacing: 4) {
                                             HStack(spacing: 6) {
                                                 Text(app.name)
-                                                    .font(.system(size: 12.5, weight: .medium))
+                                                    .font(T.Font.bodyMedium)
                                                     .foregroundStyle(T.text1)
                                                     .lineLimit(1)
                                                 Spacer()
                                                 Text(humanSize(app.size))
-                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .font(T.Font.caption.weight(.semibold))
                                                     .monospacedDigit()
                                                     .foregroundStyle(T.text1)
                                             }
@@ -516,22 +524,22 @@ extension ContentView {
         Button(action: action) {
             HStack(spacing: 11) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(T.Font.cardTitle)
                     .foregroundStyle(tint)
                     .frame(width: 28, height: 28)
                     .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(T.Font.bodyMedium)
                         .foregroundStyle(T.text1)
                     Text(subtitle)
-                        .font(.system(size: 11))
+                        .font(T.Font.caption)
                         .foregroundStyle(T.text2)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(T.Font.micro.weight(.semibold))
                     .foregroundStyle(T.text3)
             }
             .padding(.vertical, 2)

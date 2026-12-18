@@ -42,18 +42,31 @@ struct Sparkline: View {
 }
 
 extension ContentView {
+    private var processScope: Bool {
+        ui.individualProcesses || Int32(ui.query) != nil
+    }
+
+    private var liveSource: [RunningGroup] {
+        guard processScope else { return monitor.groups }
+        return monitor.processes.map {
+            RunningGroup(path: $0.liveID, name: $0.name, cpu: $0.cpu,
+                         rss: $0.rss, procs: 1, children: [$0])
+        }
+    }
+
     var filteredRunningGroups: [RunningGroup] {
-        var list = monitor.groups
+        var list = liveSource
         switch ui.liveFilter {
         case .all:       break
+        case .dev: list = list.filter(\.developmentTool)
         case .heavyMem:  list = list.filter { $0.rss >= 500 * 1024 * 1024 }
         case .heavyCPU:  list = list.filter { $0.cpu >= 10.0 }
-        case .multiProc: list = list.filter { $0.procs >= 5 }
+        case .multiProc: if !processScope { list = list.filter { $0.procs >= 5 } }
         }
         if !ui.query.isEmpty {
             let q = ui.query.lowercased()
             list = list.filter {
-                $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q)
+                group in group.name.lowercased().contains(q) || (!group.individual && group.path.lowercased().contains(q)) || group.children.contains { $0.pid == Int32(q) || $0.name.lowercased().contains(q) }
             }
         }
         let asc = ui.liveSortAscending
@@ -62,7 +75,7 @@ extension ContentView {
             return list.sorted { asc ? $0.rss < $1.rss : $0.rss > $1.rss }
         case .cpu:
             return list.sorted {
-                if abs($0.cpu - $1.cpu) > 0.2 { return asc ? $0.cpu < $1.cpu : $0.cpu > $1.cpu }
+                if $0.cpu != $1.cpu { return asc ? $0.cpu < $1.cpu : $0.cpu > $1.cpu }
                 return $0.rss > $1.rss
             }
         case .procs:
@@ -80,16 +93,19 @@ extension ContentView {
 
     var selectedRunningGroup: RunningGroup? {
         guard let id = ui.selectedRunningID else { return nil }
-        return monitor.groups.first { $0.id == id }
+        return liveSource.first { $0.id == id }
     }
 
     var liveArea: some View {
-        let maxRss = max(filteredRunningGroups.map(\.rss).max() ?? 1, 1)
+        let rows = filteredRunningGroups
+        let maxRss = max(rows.map(\.rss).max() ?? 1, 1)
         return VStack(spacing: 0) {
             liveTopBar
             Divider().overlay(T.border1)
-            watchedProcessArea
-            Divider().overlay(T.border1)
+            if monitor.watchedProcess != nil {
+                watchedProcessArea
+                Divider().overlay(T.border1)
+            }
             if ui.trainingMode {
                 trainingMetricsRow
                 Divider().overlay(T.border1)
@@ -103,13 +119,13 @@ extension ContentView {
             liveColumnHeader
             Divider().overlay(T.border1)
 
-            if filteredRunningGroups.isEmpty {
+            if rows.isEmpty {
                 ContentUnavailableView(
-                    monitor.groups.isEmpty ? "正在采样实时进程…" : "当前筛选下没有匹配的应用",
+                    monitor.processes.isEmpty ? "正在采样实时进程…" : "当前筛选下没有匹配的项目",
                     systemImage: "waveform.path.ecg",
-                    description: Text(monitor.groups.isEmpty ? "请稍候片刻" : "试试切换上方筛选条件或清空搜索词"))
+                    description: Text(monitor.processes.isEmpty ? "请稍候片刻" : "试试切换上方筛选条件或清空搜索词"))
             } else {
-                List(filteredRunningGroups) { g in
+                List(rows) { g in
                     liveRow(g, maxRss: maxRss)
                         .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
                 }
@@ -129,11 +145,16 @@ extension ContentView {
             Circle()
                 .fill(monitor.paused ? T.amber : T.green)
                 .frame(width: 7, height: 7)
-            Text("实时运行状态")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(T.text1)
-            Text(monitor.paused ? "已暂停刷新" : "每 \(intervalText) 秒刷新 · \(monitor.groups.count) 个活跃应用")
-                .font(.system(size: 11)).foregroundStyle(T.text3)
+            Text("实时监控")
+                .font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(T.text1)
+            Text(monitor.paused ? "已暂停刷新" : "每 \(intervalText) 秒刷新")
+                .font(T.Font.caption).foregroundStyle(T.text3)
             Spacer(minLength: 6)
+            if monitor.watchedProcess == nil {
+                Button { ui.processPickerQuery = ""; ui.showProcessPicker = true } label: {
+                    Image(systemName: "pin")
+                }.buttonStyle(GhostButtonStyle()).help("固定进程")
+            }
             if ui.trainingMode {
                 Button {
                     monitor.setPreventSleep(!monitor.preventSleep)
@@ -141,7 +162,7 @@ extension ContentView {
                 } label: {
                     Label(monitor.preventSleep ? "防休眠 · 开" : "防休眠",
                           systemImage: monitor.preventSleep ? "cup.and.saucer.fill" : "moon.zzz")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(T.Font.caption.weight(.semibold))
                         .foregroundStyle(monitor.preventSleep ? .white : T.amber)
                         .padding(.horizontal, 9).padding(.vertical, 5)
                         .background(monitor.preventSleep ? T.amber : T.amber.opacity(0.12), in: Capsule())
@@ -154,8 +175,8 @@ extension ContentView {
             Button {
                 ui.trainingMode.toggle()
             } label: {
-                Label(ui.trainingMode ? "训练模式 · 开" : "训练模式", systemImage: "cpu.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                Label(ui.trainingMode ? "任务监控 · 开" : "任务监控", systemImage: "cpu.fill")
+                    .font(T.Font.caption.weight(.semibold))
                     .foregroundStyle(ui.trainingMode ? .white : T.purple)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(ui.trainingMode ? T.purple : T.purple.opacity(0.12), in: Capsule())
@@ -174,7 +195,7 @@ extension ContentView {
             Button {
                 monitor.tick()
             } label: {
-                Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
+                Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
             }
             .buttonStyle(GhostButtonStyle())
             .help("立即采样一次")
@@ -184,40 +205,37 @@ extension ContentView {
     }
 
     private var liveMetricsRow: some View {
-        let loadAssess = monitor.loadAssessment
-        let memAssess = monitor.memoryAssessment
-        let swapColor: Color = monitor.swapUsed > 10 * 1024 * 1024 * 1024
-            ? T.red
-            : (monitor.swapUsed > 2 * 1024 * 1024 * 1024 ? T.amber : T.green)
-        let swapStatus = monitor.swapUsed > 10 * 1024 * 1024 * 1024
-            ? "交换偏高"
-            : (monitor.swapUsed > 100 * 1024 * 1024 ? "使用中" : "几乎未用")
+        let pressure = monitor.memoryAssessment
+        let tint = pressure.level == 2 ? T.red : (pressure.level == 1 ? T.amber : T.teal)
+        let rate = monitor.swapDeltaPerSec / 1_048_576
+        return HStack(spacing: 7) {
+            liveMetric("CPU", monitor.cpuFraction.map { String(format: "%.1f%%", $0 * 100) } ?? "—",
+                       subValue: "\(monitor.cpuCores) 核 · 整机", color: T.blue,
+                       history: monitor.cpuTrend, sparkColor: T.blue, fixedRange: 0...1)
+                .onTapGesture { rankProcesses(.cpu) }
+                .help("查看 CPU 排名 · 1 / 5 / 15 分钟负载 " + String(format: "%.2f / %.2f / %.2f", monitor.load1, monitor.load5, monitor.load15))
+            liveMetric("GPU", monitor.gpu.available ? "\(monitor.gpu.deviceUtilization)%" : "—",
+                       subValue: monitor.gpu.available ? monitor.gpu.modelName : "未提供利用率",
+                       color: T.purple, history: monitor.gpuHistory, sparkColor: T.purple, fixedRange: 0...1)
+            liveMetric("内存压力", pressure.title, subValue: monitor.memBreakdown.sampled
+                       ? String(format: "%.1f / %.0f GiB", Double(monitor.memUsed)/1073741824, Double(monitor.memTotal)/1073741824) : "—",
+                       color: tint, history: monitor.memHistory, sparkColor: tint, fixedRange: 0...1)
+                .onTapGesture { rankProcesses(.memory) }.help(pressure.detail + " 点击查看 RSS 排名")
+            liveMetric("Swap", monitor.swapSampled ? liveBytes(monitor.swapUsed) : "—",
+                       subValue: monitor.swapRateKnown ? String(format: "%+.2f MiB/s", rate) : "变化率待采样",
+                       color: rate > 2 ? T.amber : T.text2, history: monitor.swapHistory,
+                       sparkColor: T.amber, fixedRange: 0...1)
+                .help("变化率为两次采样之间的净增量，曲线为已分配交换空间使用比例")
+        }.padding(10)
+    }
 
-        return HStack(spacing: 10) {
-            liveMetric("处理器负载 (\(monitor.cpuCores) 核)",
-                       loadAssess.title,
-                       subValue: String(format: "%.2f · %.2f · %.2f", monitor.load1, monitor.load5, monitor.load15),
-                       color: loadAssess.level >= 2 ? T.red : (loadAssess.level == 1 ? T.amber : T.green),
-                       history: monitor.loadHistory,
-                       sparkColor: T.blue)
-            liveMetric("物理内存",
-                       memAssess.title,
-                       subValue: "\(humanSize(monitor.memUsed)) / \(humanSize(monitor.memTotal))",
-                       color: memAssess.level >= 2 ? T.red : (memAssess.level == 1 ? T.amber : T.green),
-                       history: monitor.memHistory,
-                       sparkColor: memAssess.level >= 2 ? T.red : T.green,
-                       fixedRange: 0...1)
-            liveMetric("虚拟内存 (Swap)",
-                       swapStatus,
-                       subValue: monitor.swapTotal > 0
-                           ? "\(humanSize(monitor.swapUsed)) / \(humanSize(monitor.swapTotal))"
-                           : "未分配交换文件",
-                       color: swapColor,
-                       history: monitor.swapHistory,
-                       sparkColor: swapColor,
-                       fixedRange: 0...1)
-        }
-        .padding(12)
+    private func rankProcesses(_ key: LiveSortKey) {
+        ui.query = ""
+        ui.individualProcesses = true
+        ui.selectedRunningID = nil
+        ui.liveFilter = .all
+        ui.liveSortAscending = false
+        ui.liveSortKey = key
     }
 
     private var trainingMetricsRow: some View {
@@ -287,25 +305,25 @@ extension ContentView {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 Text(monitor.trainingStage.label)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(T.Font.micro.weight(.semibold))
                     .foregroundStyle(stageColor)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(stageColor.opacity(0.14), in: Capsule())
                 if monitor.session.startedAt != nil {
                     Text("\(monitor.session.processName) · 已监控 \(monitor.session.durationText)")
-                        .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(T.text1)
+                        .font(T.Font.caption.weight(.medium)).monospacedDigit().foregroundStyle(T.text1)
                 } else {
-                    Text(monitor.watchedProcess == nil ? "命令行训练 / 算力进程" : "训练模式跟踪固定进程")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(T.text1)
+                    Text(monitor.watchedProcess == nil ? "命令行训练 / 算力进程" : "任务监控跟踪固定进程")
+                        .font(T.Font.caption.weight(.semibold)).foregroundStyle(T.text1)
                 }
                 Spacer()
                 Text("\(monitor.computeProcesses.count) 个活跃")
-                    .font(.system(size: 10, weight: .medium)).foregroundStyle(T.text3)
+                    .font(T.Font.micro).foregroundStyle(T.text3)
             }
 
             if monitor.computeProcesses.isEmpty {
                 Text("暂未发现活跃的命令行算力进程，可通过「选择进程」手动固定。")
-                    .font(.system(size: 10.5)).foregroundStyle(T.text3)
+                    .font(T.Font.micro).foregroundStyle(T.text3)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -314,12 +332,12 @@ extension ContentView {
                                 Text("#\(p.pid)")
                                     .font(.system(size: 9.5, design: .monospaced)).foregroundStyle(T.text3)
                                 Text(p.name)
-                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(T.text1)
+                                    .font(T.Font.caption.weight(.semibold)).foregroundStyle(T.text1)
                                 Text(String(format: "%.0f%%", p.cpu))
-                                    .font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                                    .font(T.Font.micro.weight(.semibold)).monospacedDigit()
                                     .foregroundStyle(p.cpu > 50 ? T.purple : T.blue)
                                 Text(humanSize(p.rss))
-                                    .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+                                    .font(T.Font.micro).monospacedDigit()
                                     .foregroundStyle(T.text2)
                                 processPinButton(p)
                                 Button {
@@ -329,7 +347,7 @@ extension ContentView {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
                                 } label: {
                                     Image(systemName: "stop.circle.fill")
-                                        .font(.system(size: 11))
+                                        .font(T.Font.caption)
                                         .foregroundStyle(T.red.opacity(0.85))
                                 }
                                 .buttonStyle(.plain)
@@ -349,11 +367,22 @@ extension ContentView {
     }
 
     private var liveFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let source = liveSource
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(LiveFilter.allCases) { f in
+                Picker("范围", selection: Binding(get: { processScope }, set: { value in
+                    if Int32(ui.query) != nil { ui.query = "" }
+                    ui.individualProcesses = value
+                    ui.liveFilter = .all
+                    ui.selectedRunningID = nil
+                    if ui.liveSortKey == .procs { ui.liveSortKey = .memory }
+                })) {
+                    Text("活跃应用").tag(false)
+                    Text("全部进程").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 150)
+                ForEach(LiveFilter.allCases.filter { !processScope || $0 != .multiProc }) { f in
                     let active = ui.liveFilter == f
-                    let count = liveFilterCount(f)
+                    let count = liveFilterCount(f, source)
                     Button { ui.liveFilter = f } label: {
                         Text(f == .all ? "全部 (\(count))" : "\(f.rawValue) \(count)")
                             .font(.system(size: 10.5, weight: active ? .semibold : .regular))
@@ -370,22 +399,24 @@ extension ContentView {
         .background(T.layer1)
     }
 
-    private func liveFilterCount(_ f: LiveFilter) -> Int {
+    private func liveFilterCount(_ f: LiveFilter, _ source: [RunningGroup]) -> Int {
         switch f {
-        case .all:       return monitor.groups.count
-        case .heavyMem:  return monitor.groups.filter { $0.rss >= 500 * 1024 * 1024 }.count
-        case .heavyCPU:  return monitor.groups.filter { $0.cpu >= 10.0 }.count
-        case .multiProc: return monitor.groups.filter { $0.procs >= 5 }.count
+        case .dev: return source.filter(\.developmentTool).count
+        case .all:       return source.count
+        case .heavyMem:  return source.filter { $0.rss >= 500 * 1024 * 1024 }.count
+        case .heavyCPU:  return source.filter { $0.cpu >= 10.0 }.count
+        case .multiProc: return source.filter { $0.procs >= 5 }.count
         }
     }
 
     private var liveColumnHeader: some View {
         HStack(spacing: 10) {
-            liveSortButton("应用", .name, width: 120, alignment: .leading)
+            liveSortButton(processScope ? "进程" : "应用", .name, width: 120, alignment: .leading)
             Spacer(minLength: 6)
-            liveSortButton("进程数", .procs, width: 54)
-            liveSortButton("CPU 占用", .cpu, width: 112)
-            liveSortButton("内存占用", .memory, width: 126)
+            if processScope { Text("PID").font(.caption).frame(width: 54, alignment: .trailing) }
+            else { liveSortButton("进程数", .procs, width: 54) }
+            liveSortButton("CPU 占用", .cpu, width: 112).help("一个核心为 100%，多核可超过 100%")
+            liveSortButton("内存 RSS", .memory, width: 126)
         }
         .padding(.horizontal, 16).padding(.vertical, 7)
         .background(T.layer1)
@@ -419,15 +450,15 @@ extension ContentView {
     private func liveMetric(_ title: String, _ value: String, subValue: String, color: Color,
                             history: [Double], sparkColor: Color,
                             fixedRange: ClosedRange<Double>? = nil) -> some View {
-        SurfaceCard(padding: 12, cornerRadius: 10) {
+        SurfaceCard(padding: 9, cornerRadius: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(title).font(.system(size: 10.5)).foregroundStyle(T.text3)
+                    Text(title).font(T.Font.micro).foregroundStyle(T.text3)
                     Spacer()
-                    Text(value).font(.system(size: 12, weight: .semibold)).foregroundStyle(color)
+                    Text(value).font(T.Font.bodyMedium.weight(.semibold)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.75)
                 }
                 Text(subValue)
-                    .font(.system(size: 11.5, weight: .semibold)).monospacedDigit().foregroundStyle(T.text1)
+                    .font(T.Font.caption.weight(.semibold)).monospacedDigit().foregroundStyle(T.text1)
                     .contentTransition(.numericText())
                     .lineLimit(1).minimumScaleFactor(0.85)
                 Sparkline(values: history, color: sparkColor, fixedRange: fixedRange)
@@ -446,27 +477,27 @@ extension ContentView {
         let isHover = ui.hovered == g.id
 
         return HStack(spacing: 10) {
-            Image(nsImage: IconCache.icon(forPath: g.path))
-                .resizable().frame(width: 26, height: 26)
+            if g.individual { Image(systemName: "terminal").frame(width: 26).foregroundStyle(T.text2) }
+            else { Image(nsImage: IconCache.icon(forPath: g.path)).resizable().frame(width: 26, height: 26) }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(g.name)
-                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(T.text1)
+                    .font(T.Font.bodyMedium).foregroundStyle(T.text1)
                     .lineLimit(1).truncationMode(.middle)
                 Text(String(format: "占物理内存 %.1f%%", memShare))
-                    .font(.system(size: 10)).foregroundStyle(T.text3)
+                    .font(T.Font.micro).foregroundStyle(T.text3)
             }
 
             Spacer(minLength: 6)
 
-            if isHover {
+            if isHover && !g.individual {
                 Button {
                     let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: false)
                     showToast(ok ? "已发送退出请求：\(g.name)" : "无法退出 \(g.name)（可能是后台进程）", isWarning: !ok)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
                 } label: {
                     Text("退出")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(T.Font.micro)
                         .foregroundStyle(T.red)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(T.red.opacity(0.10), in: Capsule())
@@ -475,10 +506,10 @@ extension ContentView {
                 .help("安全退出 \(g.name)")
             }
 
-            Text("\(g.procs)")
+            Text(g.individual ? String(g.children[0].pid) : String(g.procs))
                 .font(.system(size: 11, weight: g.procs >= 10 ? .semibold : .regular))
                 .monospacedDigit()
-                .foregroundStyle(g.procs >= 10 ? T.amber : T.text3)
+                .foregroundStyle(T.text2)
                 .frame(width: 54, alignment: .trailing)
 
             HStack(spacing: 6) {
@@ -488,7 +519,7 @@ extension ContentView {
                         .frame(width: g.cpu > 0.1 ? max(3, 52 * min(CGFloat(g.cpu) / 100, 1)) : 0, height: 5)
                 }
                 Text(String(format: "%.1f%%", g.cpu))
-                    .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                    .font(T.Font.caption.weight(.semibold)).monospacedDigit()
                     .foregroundStyle(g.cpu > 0.5 ? cpuColor : T.text3)
                     .frame(width: 52, alignment: .trailing)
             }
@@ -500,8 +531,8 @@ extension ContentView {
                     Capsule().fill(memColor)
                         .frame(width: max(4, 52 * memRatio), height: 5)
                 }
-                Text(humanSize(g.rss))
-                    .font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+                Text(liveBytes(g.rss)).lineLimit(1).minimumScaleFactor(0.8)
+                    .font(T.Font.caption.weight(.semibold)).monospacedDigit()
                     .foregroundStyle(T.text1)
                     .frame(width: 66, alignment: .trailing)
             }
@@ -518,25 +549,29 @@ extension ContentView {
             ui.selectedRunningID = g.id
         }
         .contextMenu {
-            if inv.apps.contains(where: { $0.id == g.path }) {
-                Button("查看磁盘占用") {
-                    ui.selection = g.path
-                    showInstalledApps()
+            if g.individual, let child = g.children.first {
+                Button("固定进程") { pinProcess(child) }
+            } else {
+                if inv.apps.contains(where: { $0.id == g.path }) {
+                    Button("查看磁盘占用") {
+                        ui.selection = g.path
+                        showInstalledApps()
+                    }
                 }
-            }
-            Button("在访达中显示") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: g.path)])
-            }
-            Divider()
-            Button("退出应用") {
-                let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: false)
-                showToast(ok ? "已发送退出请求：\(g.name)" : "无法退出 \(g.name)（可能是后台进程）", isWarning: !ok)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
-            }
-            Button("强制退出") {
-                let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: true)
-                showToast(ok ? "已强制退出：\(g.name)" : "无法强制退出 \(g.name)", isWarning: !ok)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { monitor.tick() }
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: g.path)])
+                }
+                Divider()
+                Button("退出应用") {
+                    let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: false)
+                    showToast(ok ? "已发送退出请求：\(g.name)" : "无法退出 \(g.name)（可能是后台进程）", isWarning: !ok)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { monitor.tick() }
+                }
+                Button("强制退出") {
+                    let ok = SystemMonitor.terminateApp(bundlePath: g.path, force: true)
+                    showToast(ok ? "已强制退出：\(g.name)" : "无法强制退出 \(g.name)", isWarning: !ok)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { monitor.tick() }
+                }
             }
         }
     }

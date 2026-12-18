@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-src="$PWD/AppLens.app"
-dst=/Applications/AppLens.app
+src="$PWD/MacLens.app"
+dst=/Applications/MacLens.app
+legacy=/Applications/AppLens.app
 case "${1:-}" in
   "") ./build.sh ;;
   --built) ;;
@@ -18,18 +19,25 @@ verify_bundle "$src" || { echo "Invalid AppLens build" >&2; exit 1; }
 if [[ -e "$dst" || -L "$dst" ]]; then
   verify_bundle "$dst" || { echo "Unexpected destination, leaving it untouched" >&2; exit 1; }
 fi
-if [[ ! -d "$dst" ]] || ! diff -qr "$src" "$dst" >/dev/null; then
+if [[ -e "$legacy" || -L "$legacy" ]]; then
+  verify_bundle "$legacy" || { echo "Unexpected legacy destination, leaving it untouched" >&2; exit 1; }
+fi
+if [[ ! -d "$dst" ]] || ! diff -qr "$src" "$dst" >/dev/null || [[ -d "$legacy" ]]; then
   mkdir -p .build/backups
-  backup=$(mktemp -d "$PWD/.build/backups/AppLens.XXXXXXXX")
-  stage=$(mktemp -d /Applications/.AppLens.XXXXXXXX)
-  ditto "$src" "$stage/AppLens.app"
-  verify_bundle "$stage/AppLens.app"
-  diff -qr "$src" "$stage/AppLens.app"
+  backup=$(mktemp -d "$PWD/.build/backups/MacLens.XXXXXXXX")
+  stage=$(mktemp -d /Applications/.MacLens.XXXXXXXX)
+  ditto "$src" "$stage/MacLens.app"
+  verify_bundle "$stage/MacLens.app"
+  diff -qr "$src" "$stage/MacLens.app"
   if [[ -d "$dst" ]]; then
     mv "$dst" "$backup/previous.bundle"
     echo "Backup: $backup/previous.bundle"
   fi
-  if ! mv "$stage/AppLens.app" "$dst"; then
+  if [[ -d "$legacy" ]]; then
+    mv "$legacy" "$backup/legacy-AppLens.bundle"
+    echo "Migrated legacy AppLens.app -> $backup/legacy-AppLens.bundle"
+  fi
+  if ! mv "$stage/MacLens.app" "$dst"; then
     if [[ -d "$backup/previous.bundle" && ! -e "$dst" ]]; then mv "$backup/previous.bundle" "$dst"; fi
     exit 1
   fi

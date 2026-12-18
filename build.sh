@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP="AppLens.app"
+APP="MacLens.app"
 UNIVERSAL=0
 if [ "${1:-}" = "--universal" ]; then
   UNIVERSAL=1
@@ -31,7 +31,7 @@ else
   compile_arch "$(uname -m)" "build/AppLens"
 fi
 
-rm -rf "$APP"
+rm -rf "$APP" AppLens.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/AppLens "$APP/Contents/MacOS/AppLens"
 cp Info.plist "$APP/Contents/Info.plist"

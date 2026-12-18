@@ -1,12 +1,12 @@
-# AppLens · 应用透视
+# MacLens · 应用透视
 
 [简体中文](README.md) · **English**
 
-**AppLens helps AI developers understand their Mac and manage its resources.**
+**MacLens helps AI developers understand their Mac and manage its resources.**
 
 ## Product definition
 
-AppLens is built around five questions.
+MacLens is built around five questions.
 
 1. **What do I have?** Hardware, software, development environments and models.
 2. **Where is it?** Files, projects, datasets and installation paths.
@@ -14,11 +14,11 @@ AppLens is built around five questions.
 4. **Why am I running into problems?** Growing disk usage, memory pressure and unusual resource use.
 5. **What can I do about it?** Locate files, free up resources, uninstall software and optimize my setup.
 
-Training is one of many ways to use AppLens.
+Training is one of many ways to use MacLens.
 
 Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
-<img src="Assets/icon-1024.png" alt="AppLens" width="128">
+<img src="Assets/icon-1024.png" alt="MacLens" width="128">
 
 ## Download
 
@@ -61,7 +61,7 @@ Development Projects and Development Environments share scan results for up to 6
 
 **Software Management (`⌘4`)** — search applications, downloaded installers and launch items together. See each application’s path, running state and copies with the same bundle identifier. The scan covers the Applications folders, Downloads and folders you add. Installing from a disk image does not automatically remove the downloaded file; software management shows each separately.
 
-**Uninstall review** — AppLens can move individual removable app copies to the Trash. It shows the Homebrew command when an exact Caskroom link confirms the copy, locates named vendor uninstall tools, and shows macOS package receipt IDs when found. Review the remaining items after using the appropriate uninstall method. Download sites are shown when local metadata supplies a host.
+**Uninstall review** — MacLens can move individual removable app copies to the Trash. It shows the Homebrew command when an exact Caskroom link confirms the copy, locates named vendor uninstall tools, and shows macOS package receipt IDs when found. Review the remaining items after using the appropriate uninstall method. Download sites are shown when local metadata supplies a host.
 
 **Leftover cleanup (`⌘5`)** — scans `~/Library` (Application Support, Caches, Containers, Group Containers, Preferences …) for directories that no longer belong to an installed app, classified as *app leftover*, *dev tool*, *shared vendor*, or *unknown*, with directory content previews, risk explanations, and an ignore whitelist. Nothing is pre-selected.
 
@@ -71,7 +71,7 @@ Development Projects and Development Environments share scan results for up to 6
 
 **Live monitor (`⌘0`)** — plain-language CPU & memory health assessment, load/memory/swap sparklines, and running apps aggregated per bundle with **instantaneous** CPU (delta of cumulative CPU time between samples) plus Quit / Force Quit actions.
 
-Pin a process by name or PID to see its CPU usage and resident memory alongside the Mac’s physical memory and Swap from the same sample. You can also pin a process from the app inspector or the training process list. When it exits, AppLens retains the last valid sample until you clear the pin or select another process.
+Pin a process by name or PID to see its CPU usage and resident memory alongside the Mac’s physical memory and Swap from the same sample. You can also pin a process from the app inspector or the training process list. When it exits, MacLens retains the last valid sample until you clear the pin or select another process.
 
 **AI usage** — open 开发与 AI → AI 用量 and click 读取本机记录 or press ⌘R. Filter by today, the last seven days or this month. Group by tool, model or working directory. Project details link to usage under the project path. The optional menu bar panel refreshes today's total when opened after the initial scan.
 
@@ -80,10 +80,10 @@ Pin a process by name or PID to see its CPU usage and resident memory alongside 
 - Enable spike alerts under the heatmap. A scan of all loaded sources can notify once a day at one million tokens or more and at least twice yesterday’s positive total by the same local time.
 - Codex and Antigravity retain up to 288 quota readings per tool in memory until exit. The menu panel shows the lowest unexpired remaining quota from the latest sample.
 
-- AppLens reads JSONL files under `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.claude/projects` and `~/.dsh/sessions`. Missing logs limit coverage. The active usage view refreshes every minute and reuses unchanged files in memory.
+- MacLens reads JSONL files under `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.claude/projects` and `~/.dsh/sessions`. Missing logs limit coverage. The active usage view refreshes every minute and reuses unchanged files in memory.
 - Codex prefers per-call usage, ignores unchanged cumulative counters, and falls back to session deltas. Cached reads are separated from input. Claude Code records are deduplicated by message ID. Reasoning tokens are not counted twice. Log-based Codex quota windows reflect the most recent local snapshot and may be stale.
 - Enter four USD rates per million tokens for each tool and model to estimate API costs. Unknown and unpriced models are listed with their token counts and excluded from cost totals. These estimates do not represent actual charges or subscription costs.
-- Statistics stay in memory. AppLens does not store conversation text. Clear the in-memory summary to stop refreshing without modifying logs. Custom prices persist locally and can be cleared per model.
+- Statistics stay in memory. MacLens does not store conversation text. Clear the in-memory summary to stop refreshing without modifying logs. Custom prices persist locally and can be cleared per model.
 
 **Overview** — compare tools, APIs or directories, inspect the share of cached reads and review cost estimates. Click a tool to see its details. Current account limits are independent of the date filter.
 
@@ -95,27 +95,27 @@ Harness reads session logs from `~/.dsh/sessions` or an absolute `DSH_HOME` avai
 
 **Antigravity** — choose AI 用量 → 账户管理 → 本机已登录账号 → 接入本机 Antigravity. The signed-in agy CLI supplies quota groups and reset times via `agy usage --json`. Automatic refresh runs while the overview or local accounts tab is visible. The desktop account can differ from the CLI account.
 
-Local usage is independent of quota queries. AppLens reads SQLite metadata under `~/.gemini/antigravity/conversations` and `~/.gemini/antigravity-cli/conversations`, deduplicating by conversation filename and step index. Cache reads count separately. Output includes thinking. The metadata format can change, and unresolved models retain numeric IDs. Local history is not attributed to an account or project.
+Local usage is independent of quota queries. MacLens reads SQLite metadata under `~/.gemini/antigravity/conversations` and `~/.gemini/antigravity-cli/conversations`, deduplicating by conversation filename and step index. Cache reads count separately. Output includes thinking. The metadata format can change, and unresolved models retain numeric IDs. Local history is not attributed to an account or project.
 
-**DeepSeek Harness account** — choose AI 用量 → 账户管理 → 本机已登录账号 → 接入本机 DeepSeek. Sign in to the desktop app installed in /Applications first. AppLens creates a temporary standalone profile under the Harness profiles directory, queries the bundled dsh account service for a display name, paid balance and bonus balances, then removes that profile. Harness manages login. Results stay in memory and can refresh while the overview or accounts tab is open. Disconnecting leaves Harness signed in. The paid balance is not a lifetime top-up total.
+**DeepSeek Harness account** — choose AI 用量 → 账户管理 → 本机已登录账号 → 接入本机 DeepSeek. Sign in to the desktop app installed in /Applications first. MacLens creates a temporary standalone profile under the Harness profiles directory, queries the bundled dsh account service for a display name, paid balance and bonus balances, then removes that profile. Harness manages login. Results stay in memory and can refresh while the overview or accounts tab is open. Disconnecting leaves Harness signed in. The paid balance is not a lifetime top-up total.
 
-**Local accounts** — in AI 用量 → 账户管理 → 本机已登录账号, select 接入已登录账号 for Codex or Claude Code. AppLens queries Codex App Server for the current account and limits, or Claude Code auth status for login and available plan information. Refresh after switching accounts. AppLens does not copy login credentials. Gemini links to its dashboard. Select 接入本机 Grok to query the plan, prepaid balance, usage percentage and period end reported by Grok Build CLI. Browser sign-in updates the CLI account. Automatic refresh runs while the overview or local accounts tab is visible. Balance and period information remain visible when the usage percentage is missing. API keys and files have separate tabs.
+**Local accounts** — in AI 用量 → 账户管理 → 本机已登录账号, select 接入已登录账号 for Codex or Claude Code. MacLens queries Codex App Server for the current account and limits, or Claude Code auth status for login and available plan information. Refresh after switching accounts. MacLens does not copy login credentials. Gemini links to its dashboard. Select 接入本机 Grok to query the plan, prepaid balance, usage percentage and period end reported by Grok Build CLI. Browser sign-in updates the CLI account. Automatic refresh runs while the overview or local accounts tab is visible. Balance and period information remain visible when the usage percentage is missing. API keys and files have separate tabs.
 
-**Codex subscription** — read current limits or sign in through the browser to update the local Codex CLI account. AppLens queries Codex App Server for available windows and reset times. After a successful read, automatic refresh runs while this view is open. Optional alerts trigger at 10% remaining or less. Stopping sync leaves the CLI signed in.
+**Codex subscription** — read current limits or sign in through the browser to update the local Codex CLI account. MacLens queries Codex App Server for available windows and reset times. After a successful read, automatic refresh runs while this view is open. Optional alerts trigger at 10% remaining or less. Stopping sync leaves the CLI signed in.
 
-**Grok** — use AI 用量 → 账户管理 → 本机已登录账号 → Grok Build to sign in to the [Grok dashboard](https://grok.com/dashboard) and open Usage. AppLens does not read web sessions. Link an xAI API key for models or a Management Key and Team ID for prepaid team balances. Estimates for Grok Build 0.1, 4.3, 4.5, 4.6 and 4.7 use global rates, with long-context pricing at 200,000 input tokens per request including cached tokens.
+**Grok** — use AI 用量 → 账户管理 → 本机已登录账号 → Grok Build to sign in to the [Grok dashboard](https://grok.com/dashboard) and open Usage. MacLens does not read web sessions. Link an xAI API key for models or a Management Key and Team ID for prepaid team balances. Estimates for Grok Build 0.1, 4.3, 4.5, 4.6 and 4.7 use global rates, with long-context pricing at 200,000 input tokens per request including cached tokens.
 
-**Gemini** — link an API key for model discovery. Check project limits in [AI Studio](https://aistudio.google.com/rate-limit). Native JSON and JSONL imports require responseId, modelVersion, createTime and usageMetadata. AppLens deduplicates requests, separates cache reads and counts thoughts as output.
+**Gemini** — link an API key for model discovery. Check project limits in [AI Studio](https://aistudio.google.com/rate-limit). Native JSON and JSONL imports require responseId, modelVersion, createTime and usageMetadata. MacLens deduplicates requests, separates cache reads and counts thoughts as output.
 
 **Top-ups** — choose 汇总充值 CSV under a linked account. Use UTF-8 CSV up to 1 MiB with header `订单号,币种,金额,状态` and rows such as `A001,CNY,50.00,成功`. Only successful entries marked 成功 count. Totals are grouped by currency (CNY or USD), deduplicated by order ID and shown for this window only. Refunds are excluded.
 
-**Provider accounts** — open 开发与 AI → AI 用量 → 账户管理 → API 密钥 and select DeepSeek, Grok, OpenAI, Anthropic or Gemini. Sign in on the official website in your browser for billing and usage. Website sign-in does not authorize AppLens.
+**Provider accounts** — open 开发与 AI → AI 用量 → 账户管理 → API 密钥 and select DeepSeek, Grok, OpenAI, Anthropic or Gemini. Sign in on the official website in your browser for billing and usage. Website sign-in does not authorize MacLens.
 
 Verify and link stores the validated credential in the macOS Keychain. Account names, purpose and team IDs are local preferences. Multiple accounts per vendor are supported. One-time queries do not persist credentials. Unlinking deletes the local credential without revoking it at the provider.
 
 Regular API keys list available models and also retrieve balances for DeepSeek. Separate billing connections support xAI team prepaid balances with a Management Key and Team ID, OpenAI organization costs with an Admin Key, and Anthropic organization costs with an authorized Admin or Analytics Key. Monthly costs use UTC. Other personal subscription quotas remain on the provider website.
 
-Automatic refresh runs on launch, when the usage view opens with stale results, and while AppLens runs at a configurable interval of 5, 15 (default), 30 or 60 minutes. Manual refresh and optional low-balance alerts are available. Network failures keep the last successful result in memory. Authorization errors pause automatic retries. Requests use provider HTTPS endpoints, reject redirects and do not upload local logs.
+Automatic refresh runs on launch, when the usage view opens with stale results, and while MacLens runs at a configurable interval of 5, 15 (default), 30 or 60 minutes. Manual refresh and optional low-balance alerts are available. Network failures keep the last successful result in memory. Authorization errors pause automatic retries. Requests use provider HTTPS endpoints, reject redirects and do not upload local logs.
 
 **DeepSeek and Grok** — group by 模型系列 or use 导入 API to load local JSON objects, arrays or JSONL (64 MiB per file). Each response needs `id`, `model`, a Unix timestamp in seconds (`created` or `created_at`) and complete `usage`. Importing alone does not read coding tool logs. IDs are deduplicated across imports per provider, not against coding tool logs. File selection is session-only.
 
@@ -127,7 +127,7 @@ Built-in text estimates use the 2026-12-12 snapshots for [DeepSeek Flash and V4 
 
 **Development environments** — open 开发环境 to inspect Python environments, interpreters and globally installed command-line tools. Search by package, project, path or tool. Add project folders with the folder button. Project discovery descends five levels and can continue deeper inside recognized projects. Common locations for Conda, venv, pyenv, uv, Poetry, Homebrew formulae, npm, pipx and uv tools are checked on demand. ⌘R refreshes this snapshot.
 
-AppLens reads local metadata without running discovered interpreters or activation scripts. Python package labels come from dist-info directories and do not verify hardware acceleration. PATH order belongs to AppLens and can differ from a terminal or IDE. Only absolute process paths can be matched, so stop related tasks before reviewing removal of a project venv. Shared files may count toward multiple directory sizes. Managed tools offer commands for manual review only.
+MacLens reads local metadata without running discovered interpreters or activation scripts. Python package labels come from dist-info directories and do not verify hardware acceleration. PATH order belongs to MacLens and can differ from a terminal or IDE. Only absolute process paths can be matched, so stop related tasks before reviewing removal of a project venv. Shared files may count toward multiple directory sizes. Managed tools offer commands for manual review only.
 
 **Project artifacts (`⌘7`)** — checks project manifests to identify dependency and build directories. The default scan covers common development folders. Use the directory picker for other locations, including Desktop or Documents. Each preview shows the path, the reason it was selected, and how to rebuild it.
 
@@ -137,7 +137,7 @@ AppLens reads local metadata without running discovered interpreters or activati
 
 **Before downloading** — open 下载前评估 in Local Models, even with an empty library. Enter total parameters in billions and nominal bit width, or enter the weight file size in decimal GB. Compare 2K–128K contexts in GiB. The default KV cache cost is an editable example, not a detected model property.
 
-**Local Ollama benchmark** — select an Ollama model and explicitly start a single benchmark. AppLens checks the tag and manifest digest against the loopback service on port 11434, then submits a fixed synthetic prompt with a 2048-token context and up to 128 generated tokens. It reports server timings and throughput. This can load a model into memory. Cache state, concurrent workloads and runtime settings affect results.
+**Local Ollama benchmark** — select an Ollama model and explicitly start a single benchmark. MacLens checks the tag and manifest digest against the loopback service on port 11434, then submits a fixed synthetic prompt with a 2048-token context and up to 128 generated tokens. It reports server timings and throughput. This can load a model into memory. Cache state, concurrent workloads and runtime settings affect results.
 
 **Optional menu bar monitor** — toggleable in Settings (`⌘,`) via native `MenuBarExtra` to glance at Macintosh HD free space, memory/CPU health, and top active apps from the menu bar.
 
@@ -151,7 +151,7 @@ AppLens reads local metadata without running discovered interpreters or activati
 ```bash
 ./build.sh              # native architecture
 ./build.sh --universal  # arm64 + x86_64 Universal Binary
-open AppLens.app
+open MacLens.app
 ```
 
 Build and install locally with `./install-local.sh` or install an existing build with `./install-local.sh --built`. The script verifies the copy, keeps the previous bundle in `.build/backups`, and opens the installed app if no instance is running. Quit existing instances first when monitoring is finished. Replacing files on disk does not update running processes.
@@ -162,7 +162,7 @@ For testing on other Macs, use a Developer ID-signed, notarized disk image.
 
 `~/Library/Containers` is protected by TCC. Without **Full Disk Access**, container sizes cannot be read; the app detects this and shows a banner with shortcuts to System Settings and live re-checking.
 
-macOS may also ask for **App Management** / automation permissions when moving apps to the Trash — AppLens always uses the Trash, never `rm`.
+macOS may also ask for **App Management** / automation permissions when moving apps to the Trash — MacLens always uses the Trash, never `rm`.
 
 ## Signed distribution
 
@@ -220,7 +220,7 @@ Sources/
   Theme.swift              semantic Apple-native colors, SurfaceCard, SegmentedStorageBar, button styles
   Settings.swift           preferences window (thresholds, menu bar toggle, whitelist management)
 Assets/
-  AppLens.icns             app icon
+  MacLens.icns             app icon
 ```
 
 ## Notes & limits

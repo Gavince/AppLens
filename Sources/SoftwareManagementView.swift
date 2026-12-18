@@ -35,7 +35,7 @@ extension ContentView {
         .background(T.layer1)
     }
 
-    private var softwareCoveragePopover: some View {
+    var softwareCoveragePopover: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("软件扫描范围").font(.system(size: 13, weight: .semibold))
             Text("检查应用程序、下载目录及所选文件夹，最多向下查找四层。运行中的应用也会纳入清单。")

@@ -165,3 +165,70 @@ extension ContentView {
         .help("固定查看此进程")
     }
 }
+
+extension ChildProcess {
+    var liveID: String { "pid:\(pid):\(name)" }
+}
+
+private final class ProcessLocationState: ObservableObject {
+    @Published var directory: String?
+    @Published var birth: UInt64?
+    @Published var checked = false
+}
+
+struct ProcessLocation: View {
+    let child: ChildProcess
+    let ports: [PortItem]
+    let scanning: Bool
+    let projects: [String]
+    let refresh: () -> Void
+    let openProject: (String) -> Void
+    @StateObject private var state = ProcessLocationState()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            Text("工作目录").font(.headline)
+            if let path = state.directory {
+                Text(path).textSelection(.enabled).font(.caption)
+                Button("在访达中打开") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                if let project = projects.filter({ path == $0 || path.hasPrefix($0 + "/") })
+                    .max(by: { $0.count < $1.count }) {
+                    Button("查看项目 · " + URL(fileURLWithPath: project).lastPathComponent) {
+                        openProject(project)
+                    }
+                }
+            } else {
+                Text(state.checked ? "目录不可用或进程已结束" : "读取中…").foregroundStyle(.secondary)
+            }
+            Divider()
+            Text("TCP 监听端口").font(.headline)
+            let matches = ports.filter { $0.pid == child.pid && $0.birth != nil && $0.birth == state.birth }
+            if scanning || !state.checked {
+                ProgressView().controlSize(.small)
+            } else if matches.isEmpty {
+                Text("未发现可确认的监听端口").foregroundStyle(.secondary)
+            } else {
+                ForEach(matches) { port in
+                    Text(port.addresses.map { $0 + ":" + String(port.port) }.joined(separator: " · ")).monospacedDigit().textSelection(.enabled)
+                }
+            }
+            Text("选中时采样").font(.caption).foregroundStyle(.secondary)
+        }
+        .task {
+            refresh()
+            let process = child
+            let result = await Task.detached(priority: .utility) { () -> (UInt64?, String?) in
+                guard let identity = process.currentIdentity() else { return (nil, nil) }
+                let output = Inventory.run("/usr/sbin/lsof", ["-a", "-p", String(process.pid), "-d", "cwd", "-Fn"])
+                let path = output.split(separator: "\n").first { $0.hasPrefix("n/") }
+                guard process.currentIdentity() == identity else { return (nil, nil) }
+                return (identity.birthKey, path.map { String($0.dropFirst()) })
+            }.value
+            guard !Task.isCancelled else { return }
+            state.birth = result.0
+            state.directory = result.1
+            state.checked = true
+        }
+    }
+}

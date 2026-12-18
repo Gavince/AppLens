@@ -135,6 +135,7 @@ extension ContentView {
             Text("可能包含原创数据或训练成果。分类仅依据文件和目录线索，请在访达中核对。").foregroundStyle(T.amber)
         } else if !workspace.assets, let project = foundProjects.first(where: { $0.id == workspace.selection }) {
             workspaceHeader(project.url, bytes: project.bytes)
+            projectHologram(project)
             metaRow("项目标记", project.marker)
             projectBreakdown(project)
             Button("查看项目 Token 用量") {
@@ -157,10 +158,7 @@ extension ContentView {
                     Text("环境进程 PID " + String(pid))
                     ForEach(inv.ports.filter { $0.pid == pid }) { port in
                         Button((port.serviceHint ?? "TCP") + " · " + String(port.port)) {
-                            ui.query = ""
-                            ui.portFilter = .all
-                            ui.selectedPortID = port.id
-                            ui.viewMode = .ports
+                            focusPort(port)
                         }
                     }
                 }
@@ -205,6 +203,34 @@ extension ContentView {
                 showToast("已复制路径")
             }
         }
+    }
+
+    @ViewBuilder private func projectHologram(_ project: IndexedProject) -> some View {
+        let envs = development.snapshot.entries.filter { $0.project == project.url }
+        let envPids = Set(envs.flatMap(\.pids))
+        let ports = inv.ports.filter { envPids.contains($0.pid) || $0.project(in: [project.id]) == project.id }
+        let tokenEvents = TokenStore.shared.ledger?.events.filter { $0.belongs(to: project.id) } ?? []
+        let totalTokens = tokenEvents.reduce(0) { $0 + $1.counts.total }
+
+        SurfaceCard(padding: T.Space.compactCard) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 10) {
+                hologramCell("磁盘占用", humanSize(project.bytes), "internaldrive", T.blue)
+                hologramCell("Python 环境", envs.isEmpty ? "未匹配" : "\(envs.count) 个", "terminal", T.teal)
+                hologramCell("监听服务", ports.isEmpty ? "无活跃端口" : "\(ports.count) 个端口", "network", T.amber)
+                hologramCell("累计 Token", totalTokens > 0 ? TokenNotation.compact.display(totalTokens) : "未扫描/0", "chart.bar.fill", T.indigo)
+            }
+        }
+    }
+
+    private func hologramCell(_ label: String, _ value: String, _ icon: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 10.5)).foregroundStyle(color)
+                Text(label).font(T.Font.caption).foregroundStyle(T.text2)
+            }
+            Text(value).font(T.Font.bodyMedium).foregroundStyle(T.text1).monospacedDigit().lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func projectBreakdown(_ project: IndexedProject) -> some View {

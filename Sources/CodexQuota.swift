@@ -31,8 +31,10 @@ struct CodexQuota: Decodable {
     }
     struct Reply: Decodable {
         struct Result: Decodable { let rateLimits: CodexQuota?; let account: Account? }
+        struct RPCError: Decodable { let code: Int?; let message: String? }
         let id: Int
         let result: Result?
+        let error: RPCError?
     }
 
     static var executable: URL? {
@@ -90,8 +92,12 @@ struct CodexQuota: Decodable {
             guard let reply = try? JSONDecoder().decode(Reply.self,from:Data(line.utf8)) else { continue }
             if reply.id == 1 {
                 try send(#"{"method":"initialized"}"#)
-                try send(#"{"id":3,"method":"account/read","params":{"refreshToken":false}}"#)
+                try send(#"{"id":3,"method":"account/read","params":{"refreshToken":true}}"#)
             } else if reply.id == 3 {
+                if let err = reply.error {
+                    let msg = err.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    throw VendorAccount.Issue(reason: msg.isEmpty ? "Codex 无法读取账号，请检查登录状态或更新 CLI。" : "Codex 账号读取失败：\(msg)")
+                }
                 guard let result = reply.result else { throw VendorAccount.Issue(reason:"Codex 无法读取账号，请更新 CLI。") }
                 guard let account = result.account else { throw VendorAccount.Issue(reason:"Codex CLI 尚未登录，请使用浏览器登录。") }
                 current = account
@@ -100,9 +106,15 @@ struct CodexQuota: Decodable {
                 }
                 try send(#"{"id":2,"method":"account/rateLimits/read","params":null}"#)
             } else if reply.id == 2 {
+                if let err = reply.error {
+                    let msg = err.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    throw VendorAccount.Issue(reason: msg.isEmpty ? "Codex 额度查询失败，请检查网络或重新登录。" : "Codex 额度查询失败：\(msg)")
+                }
                 if let current {
-                    let q = reply.result?.rateLimits
-                    return CodexQuota(primary:q?.primary,secondary:q?.secondary,planType:q?.planType ?? current.planType,accountLabel:current.label)
+                    guard let q = reply.result?.rateLimits, !q.windows.isEmpty else {
+                        throw VendorAccount.Issue(reason:"暂未取得 Codex 订阅额度（已保留上次有效读数），请检查网络或稍后重试。")
+                    }
+                    return CodexQuota(primary:q.primary,secondary:q.secondary,planType:q.planType ?? current.planType,accountLabel:current.label)
                 }
                 break
             }
