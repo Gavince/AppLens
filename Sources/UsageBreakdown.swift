@@ -208,6 +208,26 @@ struct PeriodActivity: View {
         }.font(.callout)
     }
 
+    private func dayCell(_ day: Date, count: Int, peak: Double) -> some View {
+        let intensity: Double = sqrt(Double(count) / peak)
+        let fill: Color = count == 0 ? .secondary.opacity(0.07) : .blue.opacity(0.09 + 0.32 * intensity)
+        let label = day.formatted(.dateTime.month(.defaultDigits).day())
+        let hint = "\(day.formatted(date: .long, time: .omitted)) · \(count.formatted()) tokens"
+        return VStack(spacing: 2) {
+            Text(label).font(.caption)
+            Text(notation.display(count)).bold().monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+        }.frame(maxWidth: .infinity).padding(.vertical, 5)
+            .background(fill, in: RoundedRectangle(cornerRadius: 6)).help(hint)
+    }
+
+    private func hourCell(_ day: Int, _ hour: Int, count: Int, peak: Double) -> some View {
+        let intensity: Double = sqrt(Double(count) / peak)
+        let fill: Color = count == 0 ? .secondary.opacity(0.08) : .blue.opacity(0.18 + 0.82 * intensity)
+        return RoundedRectangle(cornerRadius: 3).fill(fill).frame(height: 16)
+            .help("\(hour) 时 · \(count.formatted()) tokens")
+            .accessibilityLabel("周\(day+1) \(hour) 时 \(count) tokens")
+    }
+
     private func calendarGrid(start:Date,days:Int,source:[TokenEvent]) -> some View {
         let cal = Calendar.current
         let daily = Dictionary(grouping:source) { cal.startOfDay(for:$0.date) }.mapValues { $0.reduce(0){$0+$1.counts.total} }
@@ -220,14 +240,7 @@ struct PeriodActivity: View {
             }
             ForEach(0..<offset,id:\.self) { _ in Color.clear.frame(height:1) }
             ForEach(dates,id:\.self) { day in
-                let n = daily[day,default:0]
-                let intensity = sqrt(Double(n)/peak)
-                VStack(spacing:2) {
-                    Text(day.formatted(.dateTime.month(.defaultDigits).day())).font(.caption)
-                    Text(notation.display(n)).bold().monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                }.frame(maxWidth:.infinity).padding(.vertical,5)
-                    .background(n == 0 ? Color.secondary.opacity(0.07) : Color.blue.opacity(0.09+0.32*intensity),in:RoundedRectangle(cornerRadius:6))
-                    .help(day.formatted(date:.long,time:.omitted) + " · " + n.formatted() + " tokens")
+                dayCell(day, count: daily[day, default: 0], peak: peak)
             }
         }
     }
@@ -242,10 +255,7 @@ struct PeriodActivity: View {
                 HStack(spacing:4) {
                     Text(["一","二","三","四","五","六","日"][day])
                     ForEach(0..<24,id:\.self) { hour in
-                        let total = totals[day*24+hour,default:0]
-                        RoundedRectangle(cornerRadius:3).fill(total == 0 ? Color.secondary.opacity(0.08) : Color.blue.opacity(0.18+0.82*sqrt(Double(total)/peak)))
-                            .frame(height:16).help("\(hour) 时 · \(total.formatted()) tokens")
-                            .accessibilityLabel("周\(day+1) \(hour) 时 \(total) tokens")
+                        hourCell(day, hour, count: totals[day * 24 + hour, default: 0], peak: peak)
                     }
                 }
             }
