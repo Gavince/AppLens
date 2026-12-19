@@ -84,7 +84,7 @@ private struct MenuBarPanel: View {
         }
     }
 
-    private var glass = LensGlass()
+    var glass = LensGlass()
     @Environment(\.colorScheme) private var scheme
 
     private func metric(_ label:String,_ value:String,_ samples:[Double],_ color:Color) -> some View {
