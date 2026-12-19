@@ -29,6 +29,16 @@ import Foundation
             if dimension == "会话" { precondition(rows.count == 2) }
         }
         precondition(week.rows.reduce(0) { $0 + $1.tokens } == 19)
+        for model in ["gemini-2.5-pro", "gemini-3.1-pro", "claude-haiku-5-5"] {
+            let rows = (0..<3).map { i in
+                TokenEvent(date:start, tool:"Test", session:String(i), cwd:"/demo/a", model:model, counts:TokenCounts(input:80000))
+            }
+            let combined = snapshot(rows).info!.high
+            let separate = rows.reduce(0.0) { $0 + snapshot([$1]).info!.high }
+            precondition(combined > 0 && abs(combined - separate) < 0.000001)
+        }
+        precondition(CleaningDesk.overlaps(["/demo/a", "/demo/a/child"]))
+        precondition(!CleaningDesk.overlaps(["/demo/a", "/demo/ab"]))
         let sample = Array(repeating:event(0,1),count:20000)
         let clock = ContinuousClock()
         let elapsed = clock.measure {

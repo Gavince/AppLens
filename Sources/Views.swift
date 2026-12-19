@@ -29,7 +29,7 @@ func relativeDate(_ d: Date?) -> String {
     return f.localizedString(for: d, relativeTo: Date())
 }
 
-enum ViewMode: String, CaseIterable { case folders, storageDev, duplicates, usage, workspace, development, overview, map, list, orphans, largeFiles, projects, models, launch, ports, live, macInfo }
+enum ViewMode: String, CaseIterable { case folders, storageDev, duplicates, smartClean, usage, workspace, development, aiTools, overview, map, list, orphans, largeFiles, projects, models, launch, ports, live, macInfo }
 enum SortKey { case total, size, leftover, lastUsed, name }
 enum SoftwareIssueFilter: String, CaseIterable, Identifiable {
     case updatable = "可更新"
@@ -84,7 +84,7 @@ final class UIState: ObservableObject {
     @Published var confirmResetApp: Bool = false
     @Published var confirmAllCacheCleanup: Bool = false
     @Published var compareStorageWeek = false
-    @Published var workbenchOpen = false
+    @Published var deskRevision = 0
     @Published var cleanupPreview: CleanupPreview?
     @Published var showCleanupHistory: Bool = false
     @Published var showCommandPalette: Bool = false
@@ -99,6 +99,7 @@ final class UIState: ObservableObject {
     var queuedSoftwareRemoval: [SoftwareRemovalPlan]?
     @Published var toast: ToastMessage?
     @Published var checked: Set<String> = []
+    @Published var frozenProcessOrder = [String:Int]()
     @Published var hovered: String?
     // view & filters
     @Published var viewMode: ViewMode = .macInfo
@@ -281,12 +282,14 @@ struct ContentView: View {
     var searchPrompt: String {
         switch ui.viewMode {
         case .folders,.storageDev,.duplicates: return "搜索目录或文件"
+        case .smartClean: return "搜索清理项目、缓存或依赖目录"
         case .overview, .map: return "搜索 App、标识符、架构或来源"
         case .list:          return "搜索软件、路径、安装文件或启动项"
         case .orphans:               return "搜索残留目录名或路径"
         case .largeFiles:            return "搜索大文件名或目录"
         case .workspace: return "搜索项目、资产名称或路径"
         case .development: return "搜索环境、路径、依赖或命令行软件"
+        case .aiTools: return "搜索 AI 工具、MCP Server 或 Skills"
         case .projects:              return "搜索项目名或依赖目录 (node_modules / .venv)"
         case .models:                return "搜索本地模型或数据集 (Qwen / lerobot)"
         case .launch:                return "搜索启动项标签、程序路径或归属 App"
@@ -318,6 +321,8 @@ struct ContentView: View {
             case .folders: diskExplorerArea(compare: false)
             case .duplicates: diskExplorerArea(compare: true)
             case .storageDev: developerStorage
+            case .smartClean:
+                CleaningDesk(inv: inv, query: ui.query, refresh: ui.deskRevision, cache: previewDevCacheBatch, projects: previewProjectsCleanup, leftovers: previewOrphanCleanup)
             case .overview:   dashboardArea
             case .map:        treemapArea
             case .list:       listArea
@@ -325,6 +330,8 @@ struct ContentView: View {
             case .largeFiles: largeFilesArea
             case .workspace: workspaceArea
             case .development: developmentArea
+            case .aiTools:
+                ToolDesk(query: ui.query, refresh: ui.deskRevision)
             case .projects:   projectArtifactsArea
             case .models:     localModelsArea
             case .launch:     launchArea
@@ -378,20 +385,6 @@ struct ContentView: View {
                     .background(LensChrome(fallback:T.cardFill.opacity(0.75)))
                     Divider()
                 }
-                if currentSection == .storage || currentSection == .environment {
-                    HStack {
-                        Button { ui.workbenchOpen.toggle() } label: {
-                            Label(ui.workbenchOpen ? "返回" : (currentSection == .storage ? "智能清理中心" : "AI 工具、MCP 与 Skills"),
-                                  systemImage: ui.workbenchOpen ? "chevron.left" : (currentSection == .storage ? "sparkles" : "puzzlepiece.extension"))
-                        }
-                        Spacer()
-                    }.padding(.horizontal, 16).padding(.vertical, 6)
-                }
-                if ui.workbenchOpen && currentSection == .storage {
-                    CleaningDesk(inv: inv, cache: previewDevCacheCleanup, projects: previewProjectsCleanup, leftovers: previewOrphanCleanup)
-                } else if ui.workbenchOpen && currentSection == .environment {
-                    ToolDesk()
-                } else {
                 HSplitView {
                     contentArea
                         .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -403,9 +396,7 @@ struct ContentView: View {
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                }
             }
-            .onChange(of: ui.viewMode) { _, _ in ui.workbenchOpen = false }
             .background(LensBackdrop().ignoresSafeArea())
             .animation(.snappy(duration: 0.22), value: shouldShowRail)
             .toolbar { toolbar }
@@ -528,7 +519,9 @@ struct ContentView: View {
                         content.navigate(page)
                     } else if let mode = ViewMode(rawValue: content.storedMode) { content.ui.viewMode = mode }
                     content.applyMenuDestination()
-                    content.inv.scan(includeSpaceSources: true)
+                    if content.ui.viewMode != .list && (content.inv.apps.isEmpty || content.currentSection == .storage) {
+                        content.inv.scan(includeSpaceSources: content.currentSection == .storage)
+                    }
                     if content.ui.viewMode == .list { content.inv.enableSoftwareDiscovery() }
                     content.inv.scanLaunchItems()
                     if content.ui.viewMode == .macInfo { content.inv.loadMacProfile() }
@@ -537,6 +530,11 @@ struct ContentView: View {
                         content.monitor.start()
                     } else {
                         content.monitor.tick()
+                    }
+                }
+                .onChange(of: content.inv.scanning) { _, active in
+                    if !active && content.ui.viewMode == .overview && content.inv.spaceCoverage.isEmpty && !content.inv.scanningProjects {
+                        content.inv.scanSpaceSources()
                     }
                 }
                 .onChange(of: content.currentPage) { _, page in content.storedPage = page.rawValue }
@@ -557,6 +555,9 @@ struct ContentView: View {
                     if content.ui.viewMode == .orphans { content.inv.scanOrphans() }
                 }
                 .onChange(of: content.ui.viewMode) { _, mode in
+                    if mode == .overview && !content.inv.scanning && content.inv.spaceCoverage.isEmpty {
+                        content.inv.scan(includeSpaceSources: true)
+                    }
                     if mode == .list { content.inv.enableSoftwareDiscovery() }
                     if mode == .orphans && content.inv.orphans.isEmpty { content.inv.scanOrphans() }
                     if mode == .largeFiles && content.inv.largeFiles.isEmpty { content.inv.scanLargeFiles() }
@@ -684,6 +685,8 @@ struct ContentView: View {
 
     private var refreshBusy: Bool {
         switch ui.viewMode {
+        case .smartClean: return inv.scanning || inv.scanningDevCaches || inv.scanningProjects || inv.scanningOrphans
+        case .aiTools: return false
         case .workspace, .development: return development.scanning
         case .projects: return inv.scanningProjects
         case .ports: return inv.scanningPorts
@@ -713,6 +716,7 @@ struct ContentView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
+                if ui.viewMode == .smartClean || ui.viewMode == .aiTools { ui.deskRevision += 1; return }
                 if ui.viewMode == .folders || ui.viewMode == .duplicates { explorer.scan(explorer.root, compare: ui.viewMode == .duplicates); return }
                 if ui.viewMode == .storageDev { inv.scanSpaceSources(); development.refresh(); return }
                 if ui.viewMode == .workspace { refreshWorkspace(); return }

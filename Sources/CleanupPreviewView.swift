@@ -109,6 +109,17 @@ extension ContentView {
         }
     }
 
+    func previewDevCacheBatch(_ items: [DevCacheItem]) {
+        guard !items.isEmpty, items.allSatisfy({ $0.safeToTrash }) else { return }
+        let rows = items.map { CleanupPreviewItem(url:$0.url, name:$0.name, bytes:$0.size,
+            reason:"已知开发工具缓存路径", impact:$0.note) }
+        ui.cleanupPreview = CleanupPreview(title:"确认清理开发缓存", items:rows) {
+            let result = Trash.moveToTrash(items.map { ($0.url, $0.size) })
+            showCleanupResult(result, title:"清理开发缓存")
+            inv.scanDevCaches()
+        }
+    }
+
     func previewDevCacheCleanup(_ item: DevCacheItem) {
         guard item.safeToTrash else { return }
         let row = CleanupPreviewItem(url: item.url, name: item.name, bytes: item.size,

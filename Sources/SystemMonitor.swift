@@ -678,23 +678,107 @@ final class SystemMonitor: ObservableObject {
         return Int64(Double(t) ?? 0)
     }
 
-    static func sampleRaw() -> ([String: RawGroup], [ChildProcess], [ChildProcess], (Double, Double, Double),
-                                MemoryBreakdown, (used: Int64, total: Int64, sampled: Bool), GPUStats, Bool, TimeInterval) {
+    typealias RawSample = ([String: RawGroup], [ChildProcess], [ChildProcess], (Double, Double, Double),
+                                MemoryBreakdown, (used: Int64, total: Int64, sampled: Bool), GPUStats, Bool, TimeInterval)
+    private static let sampleLock = NSLock()
+    private static var previousSample: (TimeInterval,RawSample)?
+    private static var previousProcCPU: [Int32: (birth: UInt64, cpuNs: Double, uptime: TimeInterval)] = [:]
+    private static let timebaseFactor: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(tb.numer) / Double(max(1, tb.denom))
+    }()
+
+    static func sampleRaw() -> RawSample {
+        sampleLock.lock()
+        defer { sampleLock.unlock() }
+        let time = ProcessInfo.processInfo.systemUptime
+        if let (stamp, sample) = previousSample, time - stamp < 0.25 { return sample }
+        let result = collectRaw()
+        previousSample = (time,result)
+        return result
+    }
+
+    /// Reads process argv via native KERN_PROCARGS2 sysctl (zero fork).
+    static func processCommandLine(pid: Int32) -> String? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size, size <= 262_144 else {
+            return nil
+        }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        guard argc > 0, argc < 256 else { return nil }
+        var idx = MemoryLayout<Int32>.size
+        // Skip executable path + trailing NUL padding
+        while idx < size && buffer[idx] != 0 { idx += 1 }
+        while idx < size && buffer[idx] == 0 { idx += 1 }
+        var args: [String] = []
+        args.reserveCapacity(Int(min(argc, 16)))
+        while idx < size && args.count < Int(min(argc, 16)) {
+            let start = idx
+            while idx < size && buffer[idx] != 0 { idx += 1 }
+            if idx > start {
+                args.append(String(decoding: buffer[start..<idx], as: UTF8.self))
+            }
+            idx += 1
+        }
+        return args.isEmpty ? nil : args.joined(separator: " ")
+    }
+
+    private static func collectRaw() -> RawSample {
         let sampledAt = Date()
-        let out = Inventory.run("/bin/ps", ["-axo", "pid=,pcpu=,rss=,comm="])
+        let uptime = ProcessInfo.processInfo.systemUptime
         var map: [String: RawGroup] = [:]
         var computeProcs: [ChildProcess] = []
         var processes: [ChildProcess] = []
         let mlKeywords = ["python", "mlx", "torch", "ollama", "llama", "jupyter", "accelerate", "vllm", "ray", "conda", "uv"]
-        for line in out.split(separator: "\n") {
-            let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-            guard parts.count == 4,
-                  let pid = Int32(parts[0]),
-                  let pcpu = Double(parts[1]),
-                  let rss = Int64(parts[2]) else { continue }
-            let comm = String(parts[3])
+
+        // Native zero-fork process enumeration via libproc (proc_listallpids + proc_pidinfo + proc_pidpath)
+        let estimated = max(proc_listallpids(nil, 0), 256)
+        var pids = [pid_t](repeating: 0, count: Int(estimated) + 128)
+        let filled = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        let pidSlice = filled > 0 ? pids.prefix(filled) : [getpid()].prefix(1)
+        var nextProcCPU: [Int32: (birth: UInt64, cpuNs: Double, uptime: TimeInterval)] = [:]
+        nextProcCPU.reserveCapacity(pidSlice.count)
+        var pathBuf = [CChar](repeating: 0, count: 4096)
+        let taskInfoSize = Int32(MemoryLayout<proc_taskallinfo>.size)
+
+        for pid in pidSlice where pid > 0 {
+            var info = proc_taskallinfo()
+            guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, taskInfoSize) == taskInfoSize else { continue }
+            let rssBytes = Int64(info.ptinfo.pti_resident_size)
+            let cpuNs = Double(info.ptinfo.pti_total_user &+ info.ptinfo.pti_total_system) * timebaseFactor
+            let birth = UInt64(info.pbsd.pbi_start_tvsec) &* 1_000_000 &+ UInt64(info.pbsd.pbi_start_tvusec)
+            let pcpu: Double
+            if let prev = previousProcCPU[pid], prev.birth == birth {
+                let dt = uptime - prev.uptime
+                pcpu = dt > 0.05 ? max(0, (cpuNs - prev.cpuNs) / 1e9 / dt * 100.0) : 0
+            } else {
+                pcpu = 0
+            }
+            nextProcCPU[pid] = (birth, cpuNs, uptime)
+
+            let comm: String
+            if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 {
+                comm = String(cString: pathBuf)
+            } else {
+                let fallbackName = withUnsafeBytes(of: info.pbsd.pbi_name) {
+                    String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+                }
+                if !fallbackName.isEmpty {
+                    comm = fallbackName
+                } else {
+                    comm = withUnsafeBytes(of: info.pbsd.pbi_comm) {
+                        String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+                    }
+                }
+            }
+            guard !comm.isEmpty else { continue }
             let procName = URL(fileURLWithPath: comm).lastPathComponent
-            let rssBytes = rss * 1024
             let child = ChildProcess(pid: pid, name: procName, cpu: pcpu, rss: rssBytes, sampledAt: sampledAt)
             processes.append(child)
 
@@ -718,6 +802,7 @@ final class SystemMonitor: ObservableObject {
                 }
             }
         }
+        previousProcCPU = nextProcCPU
         computeProcs.sort {
             if abs($0.cpu - $1.cpu) > 1.0 { return $0.cpu > $1.cpu }
             return $0.rss > $1.rss
@@ -748,8 +833,8 @@ final class SystemMonitor: ObservableObject {
            let sourceType = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String? {
             onAC = (sourceType == kIOPSACPowerValue)
         }
-        let uptime = ProcessInfo.processInfo.systemUptime
+        let finalUptime = ProcessInfo.processInfo.systemUptime
         return (map, computeProcs, processes, load, breakdown,
-                (swapUsedBytes, swapTotalBytes, swapSampled), gpu, onAC, uptime)
+                (swapUsedBytes, swapTotalBytes, swapSampled), gpu, onAC, finalUptime)
     }
 }

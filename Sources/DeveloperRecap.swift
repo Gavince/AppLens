@@ -136,11 +136,13 @@ struct DeveloperRecapData {
 
         // Cache savings in USD
         var saved: Double = 0
-        for (key, modelCounts) in insights.totals where modelCounts.read > 0 {
-            let asUncached = TokenCounts(input: modelCounts.read)
-            let asCached = TokenCounts(read: modelCounts.read)
-            if let uncachedRange = store.cost(key, asUncached),
-               let cachedRange = store.cost(key, asCached) {
+        for event in events where event.counts.read > 0 {
+            let asCached = event.counts
+            var asUncached = asCached
+            asUncached.input += asCached.read
+            asUncached.read = 0
+            if let uncachedRange = store.cost(event.priceKey, asUncached),
+               let cachedRange = store.cost(event.priceKey, asCached) {
                 saved += max(0, uncachedRange.lowerBound - cachedRange.lowerBound)
             }
         }

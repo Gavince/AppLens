@@ -18,6 +18,34 @@ struct DiskWalk {
     var shared = 0
     var similar: [[URL]] = []
 
+    /// Fast 64 KiB head + 64 KiB tail fingerprint to filter out non-matching large files before full SHA-256.
+    static func quickDigest(_ url: URL, size: Int64) throws -> String {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var initial = stat()
+        guard fstat(fd, &initial) == 0, initial.st_mode & S_IFMT == S_IFREG,
+              initial.st_nlink == 1, initial.st_size == size else { throw CocoaError(.fileReadUnknown) }
+        let chunk = 65_536
+        var hash = SHA256()
+        if let head = try file.read(upToCount: chunk), !head.isEmpty {
+            hash.update(data: head)
+        }
+        if size > Int64(chunk) {
+            try file.seek(toOffset: UInt64(max(0, size - Int64(chunk))))
+            if let tail = try file.read(upToCount: chunk), !tail.isEmpty {
+                hash.update(data: tail)
+            }
+        }
+        var end = stat()
+        guard lstat(url.path, &end) == 0, initial.st_dev == end.st_dev,
+              initial.st_ino == end.st_ino, end.st_nlink == 1,
+              initial.st_mtimespec.tv_sec == end.st_mtimespec.tv_sec,
+              initial.st_mtimespec.tv_nsec == end.st_mtimespec.tv_nsec else { throw CocoaError(.fileReadUnknown) }
+        return Data(hash.finalize()).base64EncodedString()
+    }
+
     static func digest(_ url: URL, size: Int64) throws -> String {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
@@ -93,13 +121,27 @@ struct DiskWalk {
         output.entries.sort { $0.bytes > $1.bytes }
         output.similar = models.values.filter { $0.count > 1 }
         for (size, urls) in files.sorted(by: { $0.key > $1.key }) where urls.count > 1 {
-            var groups: [String:[URL]] = [:]
-            for file in urls {
-                try Task.checkCancellation()
-                do { groups[try digest(file, size: size),default: []].append(file) }
-                catch { output.skipped += 1 }
+            let candidates: [[URL]]
+            if size > 131_072 {
+                var quick: [String:[URL]] = [:]
+                for file in urls {
+                    try Task.checkCancellation()
+                    do { quick[try quickDigest(file, size: size), default: []].append(file) }
+                    catch { output.skipped += 1 }
+                }
+                candidates = quick.values.filter { $0.count > 1 }
+            } else {
+                candidates = [urls]
             }
-            output.duplicates += groups.values.filter { $0.count > 1 }
+            for bucket in candidates {
+                var groups: [String:[URL]] = [:]
+                for file in bucket {
+                    try Task.checkCancellation()
+                    do { groups[try digest(file, size: size), default: []].append(file) }
+                    catch { output.skipped += 1 }
+                }
+                output.duplicates += groups.values.filter { $0.count > 1 }
+            }
         }
         try Task.checkCancellation()
         return output

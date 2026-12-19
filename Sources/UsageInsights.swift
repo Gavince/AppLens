@@ -13,6 +13,23 @@ struct UsageInsights {
     let low: Double
     let high: Double
 
+    var cacheReadRatio: Double {
+        Double(counts.read) / Double(max(counts.total, 1))
+    }
+
+    /// Actionable cost-control insight when uncached input dominates spend.
+    var costAdvice: String? {
+        guard !quotes.isEmpty, counts.total >= 500_000 else { return nil }
+        if high >= 2.0 && cacheReadRatio < 0.45 {
+            let pct = cacheReadRatio.formatted(.percent.precision(.fractionLength(1)))
+            return "当前缓存读取占比仅 \(pct)，未缓存输入推高了等价成本；建议复用长会话或精简重复上下文。"
+        }
+        if high >= 10.0 && counts.output > 0 && Double(counts.input) / Double(counts.output) > 40 && cacheReadRatio < 0.65 {
+            return "输入/输出比较高且缓存命中一般，长上下文重复发送可能造成额外 Token 消耗。"
+        }
+        return nil
+    }
+
     init(events: [TokenEvent], period: TokenLedger.Period, previous: Int,
          prices: [String:[String]], cost: (String,TokenCounts) -> ClosedRange<Double>?) {
         let grouped = Dictionary(grouping: events, by: \.priceKey)
@@ -45,18 +62,29 @@ struct UsageInsights {
 
     static func quoteGroups(_ grouped:[String:[TokenEvent]], sums:[String:TokenCounts],
                             prices:[String:[String]], cost:(String,TokenCounts) -> ClosedRange<Double>?) -> [String:ClosedRange<Double>] {
-        // Grok context thresholds apply to each request, not the aggregated model.
+        // Apply context thresholds per request, independent of the selected grouping.
         return grouped.compactMapValues { rows -> ClosedRange<Double>? in
             guard let first = rows.first, let counts = sums[first.priceKey] else { return nil }
-            if APIProvider.identify(first.model) != .grok || prices[first.priceKey] != nil {
+            let model = first.model.lowercased().split(separator: "/").last.map(String.init) ?? ""
+            let stepped = model.hasPrefix("grok-") || model.hasPrefix("gemini-2.5-pro") ||
+                model.hasPrefix("gemini-3.1-pro") || model.hasPrefix("claude-haiku-5")
+            if !stepped || prices[first.priceKey] != nil {
                 return cost(first.priceKey,counts)
             }
-            var sum = 0.0
+            // The current step schedules are linear within each tier.
+            // Group by actual request size before applying rates to avoid per-event regex work.
+            let threshold = model.hasPrefix("claude-") ? 100_000 : 200_000
+            var small = TokenCounts(), large = TokenCounts()
             for row in rows {
-                guard let quote = APIProvider.estimate(row.model,row.counts) else { return nil }
-                sum += quote.lowerBound
+                let c = row.counts
+                let prompt = c.input + c.read + c.write
+                if prompt > threshold || (model.hasPrefix("grok-") && prompt == threshold) {
+                    large = large + c
+                } else { small = small + c }
             }
-            return sum...sum
+            guard let a = APIProvider.estimate(first.model,small, tierPrompt:0),
+                  let b = APIProvider.estimate(first.model,large, tierPrompt:threshold+1) else { return nil }
+            return (a.lowerBound+b.lowerBound)...(a.upperBound+b.upperBound)
         }
     }
 

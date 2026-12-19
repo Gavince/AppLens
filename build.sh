@@ -14,7 +14,7 @@ export TMPDIR="$PWD/.build/tmp"
 compile_arch() {
   local arch="$1"
   local out="$2"
-  swiftc -O -parse-as-library \
+  swiftc -O -whole-module-optimization -parse-as-library \
     -module-cache-path "$PWD/.build/cache" \
     -target "${arch}-apple-macosx14.0" \
     -framework SwiftUI -framework AppKit -framework CoreServices -framework IOKit \

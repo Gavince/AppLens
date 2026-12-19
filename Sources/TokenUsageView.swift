@@ -141,7 +141,8 @@ final class TokenStore: ObservableObject {
         guard let ledger else { return 0 }
         let start = TokenLedger.Period.today.start()
         if let cache = todayCache, cache.revision == ledger.updated, cache.start == start { return cache.count }
-        let count = ledger.events.reduce(0) { $0 + ($1.date >= start ? $1.counts.total : 0) }
+        let now = Date()
+        let count = ledger.events.reduce(0) { $0 + ($1.date >= start && $1.date <= now ? $1.counts.total : 0) }
         todayCache = (ledger.updated,start,count)
         return count
     }
@@ -154,6 +155,7 @@ struct UsagePanel: View {
         @Published var dates = false
         @Published var quotas = false
         @Published var annual = false
+        @Published var metric = TrendMetric.total
         @Published var pinned: Int?
     }
     @StateObject private var controls = Controls()
@@ -280,7 +282,7 @@ struct UsagePanel: View {
                             UsageHeadline(info:overview,period:store.rangeActive ? "所选日期" : store.period.rawValue,editPrices:{ controls.pricing = true },privacy:privacy)
                                 .popover(isPresented:$controls.pricing) { PriceEditor(store:store,info:overview,expanded:true).padding().frame(width:510) }
                             ZStack {
-                                if let trend = snapshot?.trend { TokenTrendChart(data:trend,notation:notation,store:store,privacy:privacy,linkedSelection:privacy ? nil : $controls.pinned)
+                                if let trend = snapshot?.trend { TokenTrendChart(data:trend,notation:notation,store:store,privacy:privacy,linkedSelection:privacy ? nil : $controls.pinned, sharedMetric:$controls.metric)
                                     .id(privacy)
                                     .id("\(store.period)-\(store.rangeActive)-\(store.from)-\(store.to)-\(query)-\(project ?? "")").transition(.opacity) }
                             }.animation(reduceTrendMotion ? nil : .easeOut(duration:0.16),value:store.period)
@@ -312,7 +314,7 @@ struct UsagePanel: View {
                         ContentUnavailableView {
                             Label("查看本机用量",systemImage:"chart.bar")
                         } description: {
-                            Text("读取 Codex、Claude Code、DeepSeek Harness、Antigravity 和 Grok Build 的会话日志。仅在内存中统计，不上传对话。")
+                            Text("读取 Codex、Claude Code、DeepSeek Harness、Antigravity 和 Grok Build 的会话日志。首次使用请点击下方按钮。仅在内存中统计，不上传对话。读取失败时请检查对应日志的访问权限。")
                         } actions: {
                             Button("读取本机记录") { store.loadTools() }.buttonStyle(PrimaryButtonStyle())
                         }
@@ -517,7 +519,7 @@ struct UsagePanel: View {
     }
     private func summary(_ snapshot:UsageSnapshot) -> some View {
         let range = store.rangeActive ? "所选日期" : store.period.rawValue
-        return LinkedComposition(snapshot:snapshot,range:range,pinned:$controls.pinned,group:$store.overviewGroup,notation:notation,openProject:openProject) { tool in
+        return LinkedComposition(snapshot:snapshot,metric:controls.metric,range:range,pinned:$controls.pinned,group:$store.overviewGroup,notation:notation,openProject:openProject) { tool in
             store.tool = tool
             navigate(.tools)
         }

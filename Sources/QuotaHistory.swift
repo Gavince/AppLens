@@ -16,6 +16,26 @@ struct QuotaSample: Identifiable {
     }
 }
 
+struct QuotaBurnForecast {
+    let ratePerHour: Double
+    let hoursUntilEmpty: Double
+    let willExhaustBeforeReset: Bool
+
+    var durationText: String {
+        if hoursUntilEmpty < 1 {
+            return "\(max(1, Int(round(hoursUntilEmpty * 60)))) 分钟"
+        }
+        return String(format: "%.1f 小时", hoursUntilEmpty)
+    }
+
+    var summary: String {
+        if willExhaustBeforeReset {
+            return "每小时 \(String(format: "%.1f", ratePerHour))% · 预计 \(durationText)后耗尽（早于重置）"
+        }
+        return "每小时消耗 \(String(format: "%.1f", ratePerHour)) 个百分点 · 预计可撑到重置"
+    }
+}
+
 struct QuotaHistory:View {
     let samples:[QuotaSample]
     var body:some View {
@@ -24,10 +44,12 @@ struct QuotaHistory:View {
                 Text("仅保留最近 288 个读数，切换账号可能影响变化。重置后重新计算消耗速度。").foregroundStyle(.secondary)
                 ForEach(Set(samples.map(\.title)).sorted(),id:\.self) { title in
                     let rows = samples.filter{$0.title == title}
+                    let forecast = QuotaSample.forecast(rows)
                     HStack {
                         Text(title).bold()
                         Spacer()
-                        Text(rate(rows)).foregroundStyle(.secondary)
+                        Text(forecast?.summary ?? "等待同周期采样")
+                            .foregroundStyle(forecast?.willExhaustBeforeReset == true ? T.amber : .secondary)
                     }
                     Chart(rows) { row in
                         LineMark(x:.value("采样",row.date),y:.value("剩余 %",row.percent),series:.value("周期",row.series))
@@ -37,15 +59,26 @@ struct QuotaHistory:View {
             }.padding(.vertical,8)
         }
     }
-    private func rate(_ values:[QuotaSample]) -> String {
-        guard let last = values.last, let reset = last.reset, reset > Date(),
-              let first = values.first(where:{$0.series == last.series}),
-              last.date.timeIntervalSince(first.date) >= 300, last.percent <= first.percent else { return "等待同周期采样" }
-        return String(format:"平均每小时消耗 %.1f 个百分点",(first.percent-last.percent)*3600/last.date.timeIntervalSince(first.date))
-    }
 }
 
 extension QuotaSample {
+    static func forecast(_ values: [QuotaSample], now: Date = Date()) -> QuotaBurnForecast? {
+        guard let last = values.last, let reset = last.reset, reset > now,
+              let first = values.first(where: { $0.series == last.series }) else { return nil }
+        let elapsed = last.date.timeIntervalSince(first.date)
+        let consumed = first.percent - last.percent
+        guard elapsed >= 300, consumed > 0.05 else { return nil }
+        let ratePerHour = consumed * 3600 / elapsed
+        guard ratePerHour > 0 else { return nil }
+        let hoursUntilEmpty = max(0, last.percent) / ratePerHour
+        let hoursUntilReset = reset.timeIntervalSince(now) / 3600
+        return QuotaBurnForecast(
+            ratePerHour: ratePerHour,
+            hoursUntilEmpty: hoursUntilEmpty,
+            willExhaustBeforeReset: hoursUntilEmpty < hoursUntilReset
+        )
+    }
+
     static func lowest(_ samples:[QuotaSample],now:Date) -> QuotaSample? {
         samples.filter { (0..<20).contains($0.percent) && ($0.reset ?? .distantFuture) > now &&
             ($0.title.hasSuffix("每周") || $0.title.hasSuffix("5 小时")) }
@@ -77,12 +110,27 @@ struct MenuQuota:View {
                         let window = low.title.hasSuffix("每周") ? "每周" : "5 小时"
                         let reset = low.reset.map { $0.formatted(.dateTime.month().day().hour().minute()) + " 重置" } ?? "重置时间未知"
                         Label(name + " " + window + "偏低 · " + reset,systemImage:"exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(low.percent < 10 ? Color.red : .orange)
+                            .font(.caption).foregroundStyle(low.percent <= 10 ? Color.red : .orange)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    } else if let risk = urgentBurn(codex.samples + agy.samples, now: clock.date) {
+                        Label(risk, systemImage: "flame.fill")
+                            .font(.caption).foregroundStyle(Color.orange)
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }
             }
         }
+    }
+
+    private func urgentBurn(_ all: [QuotaSample], now: Date) -> String? {
+        let grouped = Dictionary(grouping: all, by: \.title)
+        let risks: [(String, QuotaBurnForecast)] = grouped.compactMap { title, rows in
+            guard let f = QuotaSample.forecast(rows, now: now), f.willExhaustBeforeReset else { return nil }
+            return (title, f)
+        }.sorted { $0.1.hoursUntilEmpty < $1.1.hoursUntilEmpty }
+        guard let top = risks.first else { return nil }
+        let label = top.0.replacingOccurrences(of: "Claude 与 GPT 共享", with: "Claude/GPT")
+        return "\(label) 按当前流速约 \(top.1.durationText)后耗尽"
     }
 
     private func group(_ sample: QuotaSample) -> String {
@@ -105,7 +153,7 @@ struct MenuQuota:View {
                 let valid = sample != nil && (sample?.reset ?? .distantFuture) > now
                 Text(valid ? value.formatted(.number.precision(.fractionLength(0...1))) + "%" : "—")
                     .fontWeight(.semibold).monospacedDigit()
-                    .foregroundStyle(!valid ? Color.secondary : value < 10 ? .red : value < 20 ? .orange : value < 50 ? .green : .primary)
+                    .foregroundStyle(!valid ? Color.secondary : value <= 10 ? .red : value <= 30 ? .orange : .green)
                     .frame(width: 56, alignment: .trailing)
                     .help(sample.map { $0.title + " · " + ($0.reset.map { "重置 " + $0.formatted() } ?? "未提供重置时间") } ?? "暂无数据")
             }

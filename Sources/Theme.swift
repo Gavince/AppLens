@@ -184,6 +184,21 @@ func nsColor(_ hex: UInt32) -> NSColor {
             alpha: 1)
 }
 
+struct HoverContainer<Content: View>: View {
+    private final class HoverState: ObservableObject {
+        @Published var hovering = false
+    }
+    @StateObject private var state = HoverState()
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(state.hovering)
+            .onHover { hovering in
+                if state.hovering != hovering { state.hovering = hovering }
+            }
+    }
+}
+
 struct LensGlass: DynamicProperty {
     @AppStorage("lensGlass") private var enabled = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

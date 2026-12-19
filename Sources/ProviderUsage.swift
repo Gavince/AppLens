@@ -14,6 +14,9 @@ enum APIProvider: String {
     // USD per million tokens, checked 2026-12-13. Match explicit official IDs only.
     // Sources: OpenAI, Anthropic, Google Gemini, DeepSeek, xAI official API pricing pages.
     static func estimate(_ model: String, _ counts: TokenCounts) -> ClosedRange<Double>? {
+        estimate(model,counts,tierPrompt:counts.input + counts.read + counts.write)
+    }
+    static func estimate(_ model: String, _ counts: TokenCounts, tierPrompt: Int) -> ClosedRange<Double>? {
         var id = model.lowercased()
         for prefix in ["deepseek/","xai/","openai/","anthropic/","google/","models/"] where id.hasPrefix(prefix) {
             id.removeFirst(prefix.count)
@@ -21,7 +24,7 @@ enum APIProvider: String {
         }
         // Strip standard dated snapshot suffixes (e.g. -20260205 or -2026-03-05) while preserving explicit IDs.
         let baseID = id.replacingOccurrences(of: #"-(?:20\d{2}-?\d{2}-?\d{2})$"#, with: "", options: .regularExpression)
-        let promptTokens = counts.input + counts.read + counts.write
+        let promptTokens = tierPrompt
         let rates: [Double]
         switch baseID {
         // DeepSeek (base = off-peak, upper = 2x peak)

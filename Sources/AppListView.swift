@@ -9,6 +9,15 @@ extension ContentView {
         let launchItems = filter.includesLaunch ? matchedSoftwareLaunchItems : []
         let maxTotalSize = max(apps.map { $0.size + $0.leftoverSize }.max() ?? 1, 1)
         let copies = Dictionary(grouping: inv.apps.compactMap(\.softwareGroupID), by: { $0 })
+        let runningByPath = Dictionary(monitor.groups.map { ($0.path, $0) }, uniquingKeysWith: { a, b in a.rss >= b.rss ? a : b })
+        var launchCounts: [String: Int] = [:]
+        if !inv.launchItems.isEmpty && !apps.isEmpty {
+            for item in inv.launchItems {
+                for app in apps where Inventory.launchMatches(item, app: app) {
+                    launchCounts[app.id, default: 0] += 1
+                }
+            }
+        }
         let issueCounts: [SoftwareIssueFilter: Int] = [
             .updatable: inv.apps.filter { softwareUpdates.update(for: $0) != nil }.count,
             .heavyCache: inv.apps.filter { $0.leftoverSize >= 1_000_000_000 }.count,
@@ -137,7 +146,11 @@ extension ContentView {
                             if !apps.isEmpty {
                                 ForEach(apps) { app in
                                     let count = app.softwareGroupID.flatMap { copies[$0]?.count } ?? 0
-                                    listRow(app, maxTotalSize: maxTotalSize, copyCount: count, compact: compact)
+                                    let runningGroup = runningByPath[app.path.path]
+                                        ?? monitor.groups.first { $0.path.hasPrefix(app.path.path + "/") }
+                                    listRow(app, maxTotalSize: maxTotalSize, copyCount: count,
+                                            runningGroup: runningGroup, launchCount: launchCounts[app.id, default: 0],
+                                            compact: compact)
                                         .tag(app.id)
                                         .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
                                 }
@@ -266,19 +279,18 @@ extension ContentView {
         .buttonStyle(.plain)
     }
 
-    private func listRow(_ app: AppInfo, maxTotalSize: Int64, copyCount: Int, compact: Bool) -> some View {
+    private func listRow(_ app: AppInfo, maxTotalSize: Int64, copyCount: Int,
+                         runningGroup: RunningGroup?, launchCount: Int, compact: Bool) -> some View {
         let isOpen = ui.selection == app.id
-        let isHover = ui.hovered == app.id
         let usage = bucket(for: app.lastUsed)
         let appRatio = CGFloat(app.size) / CGFloat(max(maxTotalSize, 1))
         let dataRatio = CGFloat(app.leftoverSize) / CGFloat(max(maxTotalSize, 1))
         let isStandardPath = app.path.deletingLastPathComponent().path == "/Applications"
         let caskUpdate = softwareUpdates.update(for: app)
-        let runningGroup = monitor.groups.first { $0.path == app.path.path || $0.path.hasPrefix(app.path.path + "/") }
-        let launchCount = inv.launchItems.filter { Inventory.launchMatches($0, app: app) }.count
         let totalFootprint = app.size + app.leftoverSize
 
-        return HStack(spacing: 11) {
+        return HoverContainer { isHover in
+            HStack(spacing: 11) {
             Image(nsImage: IconCache.icon(forPath: app.path.path))
                 .resizable().frame(width: 30, height: 30)
 
@@ -335,7 +347,7 @@ extension ContentView {
 
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if isHover {
+            if isHover && !compact {
                 HStack(spacing: 4) {
                     if !app.cacheLeftovers.isEmpty {
                         Button {
@@ -427,8 +439,6 @@ extension ContentView {
         .background(isOpen ? T.accent.opacity(0.08) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .contentShape(Rectangle())
-        .onHover { h in
-            ui.hovered = h ? app.id : (ui.hovered == app.id ? nil : ui.hovered)
         }
         .onTapGesture(count: 2) { ui.selection = app.id }
         .contextMenu {

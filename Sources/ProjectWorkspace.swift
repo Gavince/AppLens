@@ -3,10 +3,59 @@ import SwiftUI
 final class ProjectStore: ObservableObject {
     @Published var selection: String?
     @Published var links: ProjectModelLinks?
+    var lastLinksKey: (UUID, [String])?
     @Published var assets = false
     @Published var owner: URL?
     @Published var category: AssetCategory?
     @Published var scope = false
+    @Published var monthly = [String:String]()
+    private var indexing: Task<Void,Never>?
+    private var lastIndex: (Date, Date, [String:[String]], Set<String>)?
+
+    func indexUsage(_ ledger: TokenLedger?, prices: [String:[String]], roots: Set<String>) {
+        if let ledger {
+            let month = TokenLedger.Period.month.start()
+            if let lastIndex, lastIndex.0 == ledger.updated, lastIndex.1 == month,
+               lastIndex.2 == prices, lastIndex.3 == roots { return }
+            lastIndex = (ledger.updated,month,prices,roots)
+        } else { lastIndex = nil }
+        indexing?.cancel()
+        monthly = [:]
+        guard let ledger, !roots.isEmpty else { return }
+        indexing = Task.detached(priority:.utility) { [weak self] in
+            let now = Date(), start = TokenLedger.Period.month.start(now)
+            var byPath = [String:[TokenEvent]]()
+            var matches = [String:[String]]()
+            for event in ledger.events where event.date >= start && event.date <= now && event.cwd.hasPrefix("/") {
+                if Task.isCancelled { return }
+                if matches[event.cwd] == nil {
+                    var path = event.cwd[...]
+                    var owners = [String]()
+                    while !path.isEmpty {
+                        if roots.contains(String(path)) { owners.append(String(path)) }
+                        guard let slash = path.lastIndex(of:"/") else { break }
+                        path = path[..<slash]
+                    }
+                    matches[event.cwd] = owners
+                }
+                for root in matches[event.cwd] ?? [] { byPath[root,default:[]].append(event) }
+            }
+            var output = [String:String]()
+            for (root,rows) in byPath {
+                if Task.isCancelled { return }
+                let info = UsageInsights(events:rows,period:.month,previous:0,prices:prices) {
+                    TokenStore.cost($0,$1,prices:prices)
+                }
+                let amount = UsageRank(id:root,events:[],tokens:info.counts.total,
+                    estimate:info.quotes.isEmpty ? nil : info.low...info.high,partial:false).amount
+                output[root] = "本月 " + TokenNotation.compact.display(info.counts.total) + " Token · 估算 " + amount + (info.coverage < 1 ? "（未全计价）" : "")
+            }
+            let result = output
+            await MainActor.run { [weak self] in
+                if !Task.isCancelled { self?.monthly = result }
+            }
+        }
+    }
 }
 
 extension ContentView {
@@ -59,7 +108,8 @@ extension ContentView {
                 let items = foundProjects
                 List(items, selection: $workspace.selection) { project in
                     let ai = project.sizes.filter { $0.key.ai }.values.reduce(0,+)
-                    workspaceRow(project.url, "folder", ai > 0 ? "AI 资产 " + humanSize(ai) : project.marker, project.bytes)
+                    let summary = ui.overviewPrivacy ? nil : workspace.monthly[project.id]
+                    workspaceRow(project.url, "folder", summary ?? (ai > 0 ? "AI 资产 " + humanSize(ai) : project.marker), project.bytes)
                 }.overlay { workspaceEmpty(items.isEmpty) }
             }
             if !development.snapshot.index.coverage.unreadable.isEmpty || development.snapshot.index.limited > 0 {
@@ -68,7 +118,11 @@ extension ContentView {
         }
         .listStyle(.plain)
         .onAppear { development.loadIfNeeded(); inv.scanPorts(); if inv.localModels.isEmpty { inv.scanLocalModels() } }
+        .onReceive(TokenStore.shared.$ledger.combineLatest(TokenStore.shared.$prices)) { ledger, prices in
+            workspace.indexUsage(ledger, prices:prices, roots:Set(development.snapshot.index.projects.keys))
+        }
         .onReceive(development.$snapshot) { snapshot in
+            workspace.indexUsage(TokenStore.shared.ledger, prices:TokenStore.shared.prices, roots:Set(snapshot.index.projects.keys))
             if let owner = workspace.owner, snapshot.index.projects[owner.path] == nil { workspace.owner = nil }
         }
         .onChange(of: workspace.assets) { workspace.selection = nil; if !workspace.assets { workspace.owner = nil } }
@@ -137,11 +191,24 @@ extension ContentView {
             workspaceHeader(project.url, bytes: project.bytes)
             projectHologram(project)
             metaRow("项目标记", project.marker)
-            projectBreakdown(project)
-            Button("查看项目 Token 用量") {
-                navigate(.usage)
-                ui.usageProject = project.id
+            let projectAIConfigs = LocalAsset.projectConfigs(in: project.url)
+            if !projectAIConfigs.isEmpty {
+                sectionTitle("项目 AI 配置与规则")
+                ForEach(projectAIConfigs) { cfg in
+                    HStack(spacing: 6) {
+                        Text(cfg.category)
+                            .font(T.Font.micro.weight(.semibold))
+                            .foregroundStyle(T.purple)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(T.purple.opacity(0.12), in: Capsule())
+                        Text(cfg.name).font(T.Font.caption).lineLimit(1)
+                        Spacer()
+                        Button("定位") { NSWorkspace.shared.activateFileViewerSelecting([cfg.url]) }
+                            .buttonStyle(.link).font(T.Font.caption)
+                    }
+                }
             }
+            projectBreakdown(project)
             linkedModels(project)
             sectionTitle("关联环境与服务")
             let environments = development.snapshot.entries.filter { $0.project == project.url }
@@ -217,7 +284,12 @@ extension ContentView {
                 hologramCell("环境进程", "\(envPids.count) 个", "cpu", T.indigo)
             }
         }
-        if !ui.overviewPrivacy { ProjectCosts(path: project.id).id(project.id) }
+        if !ui.overviewPrivacy { ProjectCosts(path: project.id) { period in
+            TokenStore.shared.rangeActive = false
+            TokenStore.shared.period = period
+            navigate(.usage)
+            ui.usageProject = project.id
+        }.id(project.id) }
     }
 
     private func hologramCell(_ label: String, _ value: String, _ icon: String, _ color: Color) -> some View {

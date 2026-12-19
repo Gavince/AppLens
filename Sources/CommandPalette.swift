@@ -226,6 +226,24 @@ extension ContentView {
             }
         ))
         out.append(PaletteItem(
+            id: "action:smart-clean",
+            title: "打开智能清理中心",
+            subtitle: "集中核对开发缓存、项目构建产物与卸载残留并安全预览",
+            icon: "sparkles",
+            tint: T.green,
+            badge: "清理",
+            action: { navigate(.smartClean) }
+        ))
+        out.append(PaletteItem(
+            id: "action:ai-tools-mcp",
+            title: "盘点 AI 工具、MCP Server 与 Skills",
+            subtitle: "只读检查 Codex / Claude Code / Antigravity / Cursor 配置与同名扩展",
+            icon: "puzzlepiece.extension",
+            tint: T.purple,
+            badge: "扩展",
+            action: { navigate(.aiTools) }
+        ))
+        out.append(PaletteItem(
             id: "action:open-trash",
             title: "打开废纸篓",
             subtitle: "查看或还原已移入废纸篓的文件",

@@ -266,10 +266,10 @@ extension ContentView {
         let statusText = item.disabled ? "已禁用" : (item.running ? "运行中" : "已停止")
         let linked = inv.linkedApp(for: item)
         let isInspecting = ui.selectedLaunchID == item.id
-        let isHover = ui.hovered == item.id
         let memRatio = CGFloat(item.rss) / CGFloat(max(maxRss, 1))
 
-        return HStack(spacing: 10) {
+        return HoverContainer { isHover in
+            HStack(spacing: 10) {
             Toggle("", isOn: Binding(
                 get: { !item.disabled },
                 set: { v in toggleLaunchItem(item, enabled: v) }))
@@ -408,8 +408,6 @@ extension ContentView {
         .background(isInspecting ? T.accent.opacity(0.08) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
-        .onHover { h in
-            ui.hovered = h ? item.id : (ui.hovered == item.id ? nil : ui.hovered)
         }
         .onTapGesture {
             ui.selectedLaunchID = item.id

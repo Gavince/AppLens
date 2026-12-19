@@ -25,6 +25,7 @@ struct HourlyTokens {
 }
 
 struct TokenTrend {
+    let revision = UUID()
     struct Bin {
         let tick: String
         let label: String
@@ -41,13 +42,19 @@ struct TokenTrend {
 
     init(_ events: [TokenEvent], period: TokenLedger.Period, customStart:Date? = nil, now: Date = Date(), calendar: Calendar = .current) {
         if period == .today {
-            let hourly = HourlyTokens(events, now: now, calendar: calendar)
+            let hourly = HourlyTokens([], now: now, calendar: calendar)
             title = "今日分时用量"
-            let groups = Dictionary(grouping:events.filter { $0.date >= calendar.startOfDay(for:now) && $0.date <= now }) { calendar.component(.hour,from:$0.date) }
-            bins = hourly.totals.indices.map {
+            let start = calendar.startOfDay(for: now)
+            var values = (0..<24).map {
                 Bin(tick: String(format: "%02d", $0), label: hourly.interval($0),
-                    total: hourly.totals[$0], future: $0 > hourly.currentHour, events:groups[$0] ?? [])
+                    total: 0, future: $0 > hourly.currentHour)
             }
+            for event in events where event.date >= start && event.date <= now {
+                let hour = calendar.component(.hour, from: event.date)
+                values[hour].total += event.counts.total
+                values[hour].events.append(event)
+            }
+            bins = values
         } else {
             let today = calendar.startOfDay(for: now)
             let first = period == .all ? calendar.startOfDay(for: customStart ?? events.lazy.map(\.date).min() ?? now) : period.start(now, calendar: calendar)

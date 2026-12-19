@@ -3,7 +3,7 @@ import AppKit
 
 extension ContentView {
     var supportsRail: Bool {
-        if [.folders,.duplicates,.storageDev].contains(ui.viewMode) { return false }
+        if [.folders,.duplicates,.storageDev,.smartClean,.aiTools].contains(ui.viewMode) { return false }
         if ui.viewMode == .overview {
             return selectedApp != nil
         }
@@ -77,7 +77,7 @@ extension ContentView {
                     } else {
                         liveHealthRail
                     }
-                case .folders, .storageDev, .duplicates, .usage, .macInfo:
+                case .folders, .storageDev, .duplicates, .smartClean, .aiTools, .usage, .macInfo:
                     EmptyView()
                 }
             }

@@ -49,6 +49,7 @@ struct UsageRank: Identifiable {
 
 struct LinkedComposition: View {
     let snapshot: UsageSnapshot
+    let metric: TrendMetric
     let range: String
     @Binding var pinned: Int?
     @Binding var group: String
@@ -70,22 +71,24 @@ struct LinkedComposition: View {
         let bin = pinned.flatMap { bins.indices.contains($0) ? bins[$0] : nil }
         let selection = Selection(key:snapshot.key,index:pinned)
         let rows = bin == nil ? snapshot.rows : (detail.result?.0 == selection ? detail.result?.1 : nil)
-        return UsageComposition(range:range,bin:bin,pinned:$pinned,rows:rows ?? [],loading:rows == nil,
+        return UsageComposition(costMode:metric == .cost,range:range,bin:bin,pinned:$pinned,rows:rows ?? [],loading:rows == nil,
                                 group:$group,notation:notation,openProject:openProject,openTool:openTool)
             .task(id:selection) {
                 guard let bin else { detail.result = nil; return }
                 let prices = selection.key.prices
-                let result = await Task.detached(priority:.userInitiated) {
+                let job = Task.detached(priority:.userInitiated) {
                     UsageRank.group(bin.events,by:selection.key.group,prices:prices) {
                         TokenStore.cost($0,$1,prices:prices)
                     }
-                }.value
+                }
+                let result = await withTaskCancellationHandler(operation:{ await job.value }, onCancel:{ job.cancel() })
                 if !Task.isCancelled { detail.result = (selection,result) }
             }
     }
 }
 
 private struct UsageComposition: View {
+    let costMode: Bool
     let range: String
     let bin: TokenTrend.Bin?
     @Binding var pinned: Int?
@@ -100,6 +103,7 @@ private struct UsageComposition: View {
         @Published var column = "Token"
         @Published var descending = true
         @Published var showAll = false
+        @Published var limit = 55
         @Published var expanded: String?
     }
     @StateObject private var options = Options()
@@ -138,7 +142,7 @@ private struct UsageComposition: View {
 
     var body: some View {
         let ordered = UsageRank.sorted(rows,column:options.column,descending:options.descending)
-        let visible = Array(ordered.prefix(options.showAll ? ordered.count : 5))
+        let visible = Array(ordered.prefix(options.showAll ? min(options.limit,ordered.count) : 5))
         let total = max(1,rows.reduce(0) { $0 + $1.tokens })
         let rest = ordered.dropFirst(visible.count).reduce(0) { $0 + $1.tokens }
         return SurfaceCard(padding:16) {
@@ -154,6 +158,10 @@ private struct UsageComposition: View {
                         Spacer()
                         Button("恢复" + range + " ×") { pinned = nil }.buttonStyle(.link)
                     }.font(.callout)
+                }
+                if group == "工作目录", let missing = rows.first(where: { $0.id.isEmpty }), missing.tokens > 0 {
+                    Text("未提供目录 · " + (Double(missing.tokens) / Double(total)).formatted(.percent.precision(.fractionLength(1))))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if loading {
                     ProgressView().controlSize(.small)
@@ -176,7 +184,7 @@ private struct UsageComposition: View {
                     Text(group)
                     Spacer()
                     sort("Token",116)
-                    sort("占比",67)
+                    sort("用量占比",67)
                     sort("参考成本",140)
                 }.font(.caption).foregroundStyle(.secondary)
                 ForEach(visible) { row in
@@ -185,9 +193,13 @@ private struct UsageComposition: View {
                 if rows.count > 5 || rows.contains(where: { $0.partial }) {
                     HStack {
                         if rows.count > 5 {
-                            Button(options.showAll ? "收起" : "展开其余 \(rows.count-5) 项") {
-                                options.showAll.toggle()
-                            }.buttonStyle(.link)
+                            if visible.count < rows.count {
+                                Button("再显示 \(min(50,rows.count-visible.count)) 项") {
+                                    options.limit = visible.count + 50
+                                    options.showAll = true
+                                }.buttonStyle(.link)
+                            }
+                            if options.showAll { Button("收起") { options.showAll = false }.buttonStyle(.link) }
                         }
                         Spacer()
                         if rows.contains(where: { $0.partial }) { Text("* 仅含已定价部分").foregroundStyle(.secondary) }
@@ -195,6 +207,11 @@ private struct UsageComposition: View {
                 }
             }
                 }
+        }.onAppear {
+            if costMode { options.column = "参考成本" }
+        }.onChange(of:costMode) { _, enabled in
+            options.column = enabled ? "参考成本" : "Token"
+            options.descending = true
         }.onChange(of:pinned) {
             options.showAll = false
             options.expanded = nil
@@ -211,7 +228,7 @@ private struct UsageComposition: View {
 
     @ViewBuilder private func entry(_ row:UsageRank,total:Int) -> some View {
         let expanded = options.expanded == row.id
-        let title = group == "会话" ? sessionTitle(row) : row.id
+        let title = group == "会话" ? sessionTitle(row) : (row.id.isEmpty ? "未知目录" : row.id)
         Button {
             options.expanded = expanded ? nil : row.id
         } label: {

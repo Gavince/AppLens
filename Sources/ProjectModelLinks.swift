@@ -72,11 +72,22 @@ extension ContentView {
         guard ui.viewMode == .models || ui.viewMode == .workspace else { return }
         let index = development.snapshot.index
         let items = inv.localModels
+        guard !development.scanning, !inv.scanningModels, !index.coverage.roots.isEmpty else {
+            workspace.links = nil
+            workspace.lastLinksKey = nil
+            return
+        }
+        let cacheKey = (index.revision, items.map(\.id))
+        if let prev = workspace.lastLinksKey, prev.0 == cacheKey.0, prev.1 == cacheKey.1, workspace.links != nil {
+            return
+        }
         workspace.links = nil
-        guard !development.scanning, !inv.scanningModels, !index.coverage.roots.isEmpty else { return }
         let job = Task.detached(priority:.utility) { ProjectModelLinks.scan(index,models:items) }
         let result = await withTaskCancellationHandler { await job.value } onCancel:{ job.cancel() }
-        if !Task.isCancelled { workspace.links = result }
+        if !Task.isCancelled {
+            workspace.links = result
+            workspace.lastLinksKey = cacheKey
+        }
     }
 
     func linkSummary(_ item: LocalModelItem) -> String {

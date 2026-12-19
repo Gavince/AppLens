@@ -31,15 +31,36 @@ else
 fi
 
 ARCH="$(uname -m)"
+CORE_LIB=".build/testbin/libMacLensCore.dylib"
+CORE_MOD=".build/testbin/MacLensCore.swiftmodule"
+
+# Compile all Sources once into a testable module + dylib so each test links in <1s.
+swiftc -enable-testing -parse-as-library -emit-library -emit-module \
+  -module-name MacLensCore \
+  -module-cache-path "$PWD/.build/cache" \
+  -target "${ARCH}-apple-macosx14.0" \
+  -framework SwiftUI -framework AppKit -framework CoreServices -framework IOKit \
+  -Xlinker -install_name -Xlinker "@rpath/libMacLensCore.dylib" \
+  "${SRCS[@]}" \
+  -emit-module-path "$CORE_MOD" \
+  -o "$CORE_LIB"
+
 PASSED=0
 for test_file in "${TARGETS[@]}"; do
   name="$(basename "$test_file" .swift)"
+  wrapped=".build/testbin/${name}.swift"
   bin=".build/testbin/${name}"
+  {
+    printf '@testable import MacLensCore\n'
+    cat "$test_file"
+  } > "$wrapped"
   swiftc -parse-as-library \
     -module-cache-path "$PWD/.build/cache" \
     -target "${ARCH}-apple-macosx14.0" \
+    -I ".build/testbin" -L ".build/testbin" -lMacLensCore \
+    -Xlinker -rpath -Xlinker "$PWD/.build/testbin" \
     -framework SwiftUI -framework AppKit -framework CoreServices -framework IOKit \
-    "${SRCS[@]}" "$test_file" \
+    "$wrapped" \
     -o "$bin"
   "$bin"
   echo "PASS: $name"

@@ -271,7 +271,8 @@ struct LocalModelItem: Identifiable, Hashable {
     var manifestDigest: String?
     var weightFiles: [URL] = []
     var sizeLabel: String {
-        if scanIssue != nil && size == 0 { return "未知" }
+        if size == 0 && sharedWeights { return "共享" }
+        if size == 0 && (scanIssue != nil || provider == .ollama) { return "未知" }
         let value = size > 0 && size < 1_000_000 ? "<1 MB" : humanSize(size)
         return scanIssue == nil ? value : "≥" + value
     }
@@ -1168,12 +1169,19 @@ final class Inventory: ObservableObject {
     }
 
     func loadSnapshot() {
-        guard let data = try? Data(contentsOf: Inventory.snapshotURL),
-              let cached = try? JSONDecoder().decode([AppInfo].self, from: data) else { return }
-        let existing = cached.filter { FileManager.default.fileExists(atPath: $0.path.path) }
-        if !existing.isEmpty {
-            apps = existing.sorted { $0.size > $1.size }
-            status = "已加载缓存"
+        let url = Inventory.snapshotURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let data = try? Data(contentsOf: url),
+                  let cached = try? JSONDecoder().decode([AppInfo].self, from: data) else { return }
+            let existing = cached
+                .filter { FileManager.default.fileExists(atPath: $0.path.path) }
+                .sorted { $0.size > $1.size }
+            guard !existing.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self, self.apps.isEmpty else { return }
+                self.apps = existing
+                self.status = "已加载缓存"
+            }
         }
     }
 
@@ -1430,8 +1438,6 @@ final class Inventory: ObservableObject {
                 // Stagger secondary scans after main scan completes to avoid SSD I/O contention
                 if includeSpaceSources {
                     self.scanSpaceSources()
-                } else if self.spaceCoverage[.caches] == nil {
-                    self.scanDevCaches()
                 }
                 if self.softwareRescanPending {
                     self.softwareRescanPending = false

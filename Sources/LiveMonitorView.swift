@@ -69,6 +69,11 @@ extension ContentView {
                 group in group.name.lowercased().contains(q) || (!group.individual && group.path.lowercased().contains(q)) || group.children.contains { $0.pid == Int32(q) || $0.name.lowercased().contains(q) }
             }
         }
+        if !ui.frozenProcessOrder.isEmpty {
+            return list.sorted {
+                (ui.frozenProcessOrder[$0.id] ?? Int.max) < (ui.frozenProcessOrder[$1.id] ?? Int.max)
+            }
+        }
         let asc = ui.liveSortAscending
         switch ui.liveSortKey {
         case .memory:
@@ -130,6 +135,13 @@ extension ContentView {
                         .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
                 }
                 .listStyle(.inset)
+                .onHover { inside in
+                    ui.frozenProcessOrder = inside ? Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: min) : [:]
+                }
+                .onDisappear { ui.frozenProcessOrder = [:] }
+                .onChange(of: ui.liveSortKey) { ui.frozenProcessOrder = [:] }
+                .onChange(of: ui.liveSortAscending) { ui.frozenProcessOrder = [:] }
+                .onChange(of: ui.query) { ui.frozenProcessOrder = [:] }
                 .scrollContentBackground(.hidden)
             }
         }
@@ -474,9 +486,9 @@ extension ContentView {
         let memShare = monitor.memTotal > 0 ? Double(g.rss) / Double(monitor.memTotal) * 100 : 0
         let memColor: Color = g.rss > 2 * 1024 * 1024 * 1024 ? T.red : (g.rss > 800 * 1024 * 1024 ? T.amber : T.teal)
         let isInspecting = ui.selectedRunningID == g.id
-        let isHover = ui.hovered == g.id
 
-        return HStack(spacing: 10) {
+        return HoverContainer { isHover in
+            HStack(spacing: 10) {
             if g.individual { Image(systemName: "terminal").frame(width: 26).foregroundStyle(T.text2) }
             else { Image(nsImage: IconCache.icon(forPath: g.path)).resizable().frame(width: 26, height: 26) }
 
@@ -542,8 +554,6 @@ extension ContentView {
         .background(isInspecting ? T.accent.opacity(0.08) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
-        .onHover { h in
-            ui.hovered = h ? g.id : (ui.hovered == g.id ? nil : ui.hovered)
         }
         .onTapGesture {
             ui.selectedRunningID = g.id

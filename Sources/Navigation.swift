@@ -21,9 +21,9 @@ enum LensSection: String, CaseIterable, Identifiable {
         case .mac: return [.mac]
         case .live: return [.processes,.services]
         case .usage: return [.usage,.tools,.modelUsage,.accounts]
-        case .storage: return [.overview,.folders,.map,.storageDev,.large,.duplicates]
+        case .storage: return [.overview,.smartClean,.folders,.map,.storageDev,.large,.duplicates]
         case .software: return [.all,.apps,.downloads,.launch,.orphans]
-        case .environment: return [.environment]
+        case .environment: return [.environment,.aiTools]
         case .projects: return [.projects,.assets,.cleanup]
         case .models: return [.models]
         }
@@ -33,10 +33,10 @@ enum LensSection: String, CaseIterable, Identifiable {
 enum LensPage: String, CaseIterable, Identifiable {
     case mac = "本机透视", processes = "系统与进程", services = "服务与端口", usage = "Token 管理"
     case tools = "开发工具", modelUsage = "模型分析", accounts = "账户管理"
-    case folders = "目录透视", storageDev = "开发与 AI", duplicates = "重复文件"
+    case folders = "目录透视", storageDev = "开发与 AI", duplicates = "重复文件", smartClean = "智能清理"
     case overview = "空间概览", map = "应用体积图", large = "大文件"
     case all = "全部", apps = "已安装", downloads = "安装文件", launch = "启动项", orphans = "卸载残留"
-    case environment = "开发环境", projects = "项目透视", assets = "AI 资产", cleanup = "项目瘦身", models = "模型管理"
+    case environment = "开发环境", aiTools = "AI 工具与扩展", projects = "项目透视", assets = "AI 资产", cleanup = "项目瘦身", models = "模型管理"
     var id: Self { self }
     var mode: ViewMode {
         switch self {
@@ -47,6 +47,7 @@ enum LensPage: String, CaseIterable, Identifiable {
         case .folders: return .folders
         case .storageDev: return .storageDev
         case .duplicates: return .duplicates
+        case .smartClean: return .smartClean
         case .overview: return .overview
         case .map: return .map
         case .large: return .largeFiles
@@ -54,6 +55,7 @@ enum LensPage: String, CaseIterable, Identifiable {
         case .launch: return .launch
         case .orphans: return .orphans
         case .environment: return .development
+        case .aiTools: return .aiTools
         case .projects,.assets: return .workspace
         case .cleanup: return .projects
         case .models: return .models

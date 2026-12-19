@@ -195,6 +195,8 @@ private struct MenuBarPanel: View {
         }
         .onAppear {
             monitor.start(menuPanel:true)
+            if let ledger = usage.ledger, Date().timeIntervalSince(ledger.updated) >= 60 ||
+                !Calendar.current.isDateInToday(ledger.updated) { usage.scan() }
         }
         .task {
             initial.disk = await Task.detached(priority:.utility) { DiskSpace.current() }.value

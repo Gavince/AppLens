@@ -282,7 +282,7 @@ final class SoftwareUpdateChecker: ObservableObject {
             try p.run()
             let deadline = Date().addingTimeInterval(25)
             while p.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.1)
+                try await Task.sleep(for: .milliseconds(100))
             }
             if p.isRunning {
                 p.terminate()

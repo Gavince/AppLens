@@ -49,6 +49,12 @@ struct RemainingQuota: View {
 
 struct UsageHeadline: View {
     @AppStorage("tokenNotation") private var notation = TokenNotation.compact
+    @AppStorage("monthlyCostBudgetUSD") private var monthlyBudgetUSD: Double = 0
+    private final class BudgetEditor: ObservableObject {
+        @Published var open = false
+        @Published var draft = ""
+    }
+    @StateObject private var budgetUI = BudgetEditor()
     let info: UsageInsights
     private var counts: TokenCounts { info.counts }
     let period: String
@@ -67,7 +73,7 @@ struct UsageHeadline: View {
     var body: some View {
         SurfaceCard(padding:14) {
             VStack(alignment:.leading,spacing:9) {
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.topLeading),count:4)) {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.topLeading)]) {
                     VStack(alignment:.leading,spacing:4) {
                         Label(period + " Token",systemImage:"chart.bar.fill").font(.headline).foregroundStyle(.blue)
                         Text(notation.display(counts.total)).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.6).help(counts.total.formatted())
@@ -110,6 +116,63 @@ struct UsageHeadline: View {
                         item("缓存写入", counts.write, .orange)
                     }
                 }
+                if !privacy {
+                    HStack(spacing: 10) {
+                        if monthlyBudgetUSD > 0 && period == "本月" {
+                            let ratio = info.high / monthlyBudgetUSD
+                            let barColor: Color = ratio >= 1.0 ? T.red : (ratio >= 0.8 ? T.amber : T.green)
+                            HStack(spacing: 8) {
+                                Image(systemName: ratio >= 1.0 ? "exclamationmark.triangle.fill" : "shield.lefthalf.filled")
+                                    .foregroundStyle(barColor).font(T.Font.caption)
+                                Text("本月预算")
+                                    .font(T.Font.caption).foregroundStyle(T.text2)
+                                ProgressView(value: min(1.0, max(0, ratio)))
+                                    .progressViewStyle(.linear)
+                                    .tint(barColor)
+                                    .frame(width: 96)
+                                Text(String(format: "%.0f%% · 上限 $%.0f", ratio * 100, monthlyBudgetUSD))
+                                    .font(T.Font.caption.weight(.medium)).foregroundStyle(ratio >= 0.8 ? barColor : T.text2)
+                            }
+                        }
+                        if let advice = info.costAdvice {
+                            Label(advice, systemImage: "lightbulb.fill")
+                                .font(T.Font.caption).foregroundStyle(T.amber)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 4)
+                        Button(monthlyBudgetUSD > 0 ? String(format: "月预算 $%.0f", monthlyBudgetUSD) : "设置月预算") {
+                            budgetUI.draft = monthlyBudgetUSD > 0 ? String(format: "%.0f", monthlyBudgetUSD) : ""
+                            budgetUI.open = true
+                        }
+                        .buttonStyle(.link)
+                        .font(T.Font.caption)
+                        .popover(isPresented: $budgetUI.open) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("本月 API 等价参考预算 (USD)").font(.headline)
+                                Text("达到 80% 时温和预警，达到 100% 时标红提示。留空或填 0 关闭。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    Text("$")
+                                    TextField("例如 200", text: $budgetUI.draft)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 110)
+                                    Button("保存") {
+                                        let v = Double(budgetUI.draft.trimmingCharacters(in: .whitespaces)) ?? 0
+                                        monthlyBudgetUSD = max(0, v)
+                                        budgetUI.open = false
+                                    }.buttonStyle(.borderedProminent)
+                                    if monthlyBudgetUSD > 0 {
+                                        Button("关闭") {
+                                            monthlyBudgetUSD = 0
+                                            budgetUI.open = false
+                                        }
+                                    }
+                                }
+                            }.padding(14).frame(width: 300)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }.monospacedDigit()
         }
     }
@@ -146,19 +209,40 @@ struct TokenTrendChart: View {
     var privacy = false
 
     var linkedSelection: Binding<Int?>? = nil
+    var sharedMetric: Binding<TrendMetric>? = nil
 
     private final class MetricChoice: ObservableObject {
         @Published var metric = TrendMetric.total
+        @Published var cost: (UUID, TrendValues)?
+
     }
     @StateObject private var choice = MetricChoice()
     var body: some View {
-        let metric = privacy && choice.metric == .cost ? TrendMetric.total : choice.metric
-        let plot = TrendValues(data,metric:metric) { events in
-            guard let store else { return 0 }
-            return UsageInsights(events:events,period:.all,previous:0,prices:store.prices,cost:store.cost).high
+        let selected = sharedMetric?.wrappedValue ?? choice.metric
+        let metric = privacy && selected == .cost ? TrendMetric.total : selected
+        let needCost = metric == .cost && choice.cost?.0 != data.revision
+        let plot = metric == .cost ? choice.cost?.1 : TrendValues(data,metric:metric) { _ in 0 }
+        return Group {
+            if !needCost, let plot {
+                TrendPlot(data:data,notation:notation,chartTitle:chartTitle,privacy:privacy,
+                          canChoose:store != nil,plot:plot,choice:sharedMetric ?? $choice.metric,linkedSelection:linkedSelection)
+            } else {
+                ProgressView("正在计算分时成本…").frame(maxWidth:.infinity,minHeight:180)
+            }
+        }.task(id: needCost ? data.revision : nil) {
+            guard needCost else { return }
+            let prices = store?.prices ?? [:], trend = data
+            let job = Task.detached(priority:.userInitiated) {
+                TrendValues(trend,metric:.cost) { events in
+                    if Task.isCancelled { return 0 }
+                    return UsageInsights(events:events,period:.all,previous:0,prices:prices) {
+                        TokenStore.cost($0,$1,prices:prices)
+                    }.high
+                }
+            }
+            let result = await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
+            if !Task.isCancelled { choice.cost = (trend.revision,result) }
         }
-        return TrendPlot(data:data,notation:notation,chartTitle:chartTitle,privacy:privacy,
-                         canChoose:store != nil,plot:plot,choice:$choice.metric,linkedSelection:linkedSelection)
     }
 }
 
