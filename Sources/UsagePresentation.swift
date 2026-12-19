@@ -341,7 +341,9 @@ private struct TrendPlot: View {
                         }
                     } else {
                         if let i = plot.peaks.first {
-                            Text(data.bins[i].label + " 占" + (plot.peaks.count > 1 ? "（并列）" : "") + (plot.peak/plot.total).formatted(.percent.precision(.fractionLength(1))))
+                            let tie = plot.peaks.count > 1 ? "（并列）" : ""
+                            let share = (plot.peak/plot.total).formatted(.percent.precision(.fractionLength(1)))
+                            Text(data.bins[i].label + " 占" + tie + share)
                         } else { Text(metric == .cost ? "暂无正值估算" : "暂无用量") }
                         Spacer()
                         Text((plot.average > 0 ? "虚线均值 " + display(plot.average,metric) : "") + (metric == .cost ? " · 估算上限，未计未定价项" : linkedSelection == nil ? " · 点击柱形查看明细" : " · 点击柱形筛选下方构成"))
@@ -351,7 +353,8 @@ private struct TrendPlot: View {
                     Divider()
                     let rows = data.bins[i].events
                     let c = rows.reduce(TokenCounts()){$0+$1.counts}
-                    Text("未缓存输入 " + notation.display(c.input) + "   ·   输出 " + notation.display(c.output) + "   ·   缓存读取 " + notation.display(c.read) + "   ·   缓存写入 " + notation.display(c.write)).font(.callout)
+                    let breakdown = "未缓存输入 \(notation.display(c.input))   ·   输出 \(notation.display(c.output))   ·   缓存读取 \(notation.display(c.read))   ·   缓存写入 \(notation.display(c.write))"
+                    Text(breakdown).font(.callout)
                     if !privacy && linkedSelection == nil {
                         Text("来源明细 · 全部 Token").font(.caption).foregroundStyle(.secondary)
                         UsageBreakdown(events:rows).id(i)

@@ -698,6 +698,22 @@ struct UsageSources: View {
     @ObservedObject var store: TokenStore
     let ledger: TokenLedger
     @AppStorage("codexQuotaEnabled") private var codexEnabled = false
+    private func windowDescription(_ index: Int) -> String {
+        let window = ledger.windows[index]
+        let minutes = window.window_minutes ?? 0
+        let title: String
+        if minutes == 0 { title = "窗口 \(index + 1)" }
+        else if minutes % 60 == 0 { title = "\(minutes / 60) 小时" }
+        else { title = "\(minutes) 分钟" }
+        var result = "\(title) · 已用 \(window.used_percent.formatted())%"
+        if let timestamp = window.resets_at {
+            let reset = Date(timeIntervalSince1970: timestamp)
+            result += reset < Date() ? " · 已过重置时间 " : " · 重置 "
+            result += reset.formatted()
+        }
+        return result
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Divider()
@@ -705,11 +721,7 @@ struct UsageSources: View {
                 Text("Codex 额度快照 · 全局").font(.headline)
                 Text(date.formatted()).foregroundStyle(T.text2)
                 ForEach(ledger.windows.indices,id:\.self) { i in
-                    let w = ledger.windows[i]
-                    let minutes = w.window_minutes ?? 0
-                    let title = minutes == 0 ? "窗口 \(i+1)" : minutes % 60 == 0 ? "\(minutes/60) 小时" : "\(minutes) 分钟"
-                    let reset = w.resets_at.map { Date(timeIntervalSince1970:$0) }
-                    Text(title + " · 已用 " + w.used_percent.formatted() + "%" + (reset.map { ($0 < Date() ? " · 已过重置时间 " : " · 重置 ") + $0.formatted() } ?? ""))
+                    Text(windowDescription(i))
                 }
                 Text("来自最近一次本地记录，可能与账户当前额度不同。").foregroundStyle(T.text2)
             }
