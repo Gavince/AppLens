@@ -234,7 +234,7 @@ enum OfficialReset {
 
     static func due(groups: [[Date]], now: Date, lastAttempt: Date) -> Bool {
         if lastAttempt == .distantPast { return true }
-        let spacing = groups.map { spacing(for: $0, now: now) }.min() ?? quiet
+        let spacing = groups.map { Self.spacing(for: $0, now: now) }.min() ?? quiet
         return now.timeIntervalSince(lastAttempt) >= spacing
     }
 
