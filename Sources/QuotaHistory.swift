@@ -105,8 +105,10 @@ struct MenuQuota:View {
                         Text("每周").frame(width: 56, alignment: .trailing)
                     }.font(.caption).foregroundStyle(.secondary)
                     if !c.isEmpty { row("Codex", c, clock.date) }
-                    ForEach(Array(Set(a.map { group($0) })).sorted(by: { $0.hasPrefix("Gemini") && !$1.hasPrefix("Gemini") || $0.hasPrefix("Gemini") == $1.hasPrefix("Gemini") && $0 < $1 }), id: \.self) { key in
-                        row("AG · " + key.replacingOccurrences(of: "Claude 与 GPT 共享", with: "Claude/GPT"), a.filter { group($0) == key }, clock.date)
+                    ForEach(orderedGroups(a), id: \.self) { key in
+                        let label = key.replacingOccurrences(of: "Claude 与 GPT 共享", with: "Claude/GPT")
+                        let samples = a.filter { group($0) == key }
+                        row("AG · " + label, samples, clock.date)
                     }
                     if let low = QuotaSample.lowest(c+a,now:clock.date) {
                         let name = c.contains(where:{ $0.id == low.id }) ? "Codex" : group(low).replacingOccurrences(of:"Claude 与 GPT 共享",with:"Claude/GPT")
@@ -122,6 +124,15 @@ struct MenuQuota:View {
                     }
                 }
             }
+        }
+    }
+
+    private func orderedGroups(_ samples: [QuotaSample]) -> [String] {
+        let names = Set(samples.map { group($0) })
+        return names.sorted { lhs, rhs in
+            let left = lhs.hasPrefix("Gemini")
+            let right = rhs.hasPrefix("Gemini")
+            return left == right ? lhs < rhs : left
         }
     }
 
