@@ -17,6 +17,9 @@ jobs:
       - name: Show toolchain
         run: swiftc --version
 
+      - name: Run tests before packaging
+        run: ./test.sh
+
       - name: Package DMG
         env:
           APPLENS_NOTARIZE: ${{ vars.APPLENS_NOTARIZE }}
@@ -58,6 +61,29 @@ jobs:
           APPLENS_SIGN_KEYCHAIN="$signing_keychain" APPLENS_NOTARY_PROFILE=applens-release \
             ./make-dmg.sh "$version" --universal
 
+      - name: Verify release artifacts
+        env:
+          NOTARIZED: ${{ vars.APPLENS_NOTARIZE }}
+        run: |
+          set -euo pipefail
+          app=MacLens.app
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
+          dmg="build/MacLens-$version.dmg"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/AppLens"
+          codesign --verify --strict --deep "$app"
+          codesign --verify --strict "$dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 -c "$dmg.sha256"
+          if [[ "$NOTARIZED" == true ]]; then
+            xcrun stapler validate "$dmg"
+            echo 'Developer ID 签名，已通过 Apple 公证。' >> release-notes.md
+          else
+            echo '临时签名，未经 Apple 公证。macOS 可能阻止打开。也可按 README 从源码构建。' >> release-notes.md
+          fi
+
       - name: Upload manual build
         if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
@@ -74,5 +100,7 @@ jobs:
           files: |
             build/*.dmg
             build/*.dmg.sha256
+          fail_on_unmatched_files: true
+          body_path: release-notes.md
           draft: false
           generate_release_notes: true

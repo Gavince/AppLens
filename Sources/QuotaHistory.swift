@@ -64,7 +64,10 @@ struct QuotaHistory:View {
 extension QuotaSample {
     static func forecast(_ values: [QuotaSample], now: Date = Date()) -> QuotaBurnForecast? {
         guard let last = values.last, let reset = last.reset, reset > now,
-              let first = values.first(where: { $0.series == last.series }) else { return nil }
+              (0...1800).contains(now.timeIntervalSince(last.date)),
+              (0...100).contains(last.percent),
+              let first = values.first(where: { $0.series == last.series }),
+              (0...100).contains(first.percent) else { return nil }
         let elapsed = last.date.timeIntervalSince(first.date)
         let consumed = first.percent - last.percent
         guard elapsed >= 300, consumed > 0.05 else { return nil }

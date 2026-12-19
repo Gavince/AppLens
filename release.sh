@@ -43,11 +43,12 @@ fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" Info.plist
 
 git add Info.plist
-git commit -m "Release v$VERSION"
+if ! git diff --cached --quiet; then
+  git commit -m "发布 MacLens v$VERSION"
+fi
 git tag "v$VERSION"
-git push origin HEAD
-git push origin "v$VERSION"
+git push --atomic origin HEAD "v$VERSION"
 
-echo "released v$VERSION"
+echo "pushed v$VERSION; release pending CI"
 echo "CI: https://github.com/Gavince/AppLens/actions"
 echo "asset will appear at: https://github.com/Gavince/AppLens/releases/tag/v$VERSION"

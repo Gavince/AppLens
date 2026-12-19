@@ -18,8 +18,9 @@ Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
 ## Download
 
-Prebuilt disk images are attached to [Releases](https://github.com/Gavince/AppLens/releases).
-They are built by GitHub Actions on a macOS runner (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
+[Product site](https://gavince.github.io/AppLens/) · [Latest release](https://github.com/Gavince/AppLens/releases/latest) · [All releases](https://github.com/Gavince/AppLens/releases)
+
+Requires **macOS 14 or later**. This README describes the source tree. Choose **MacLens-1.2.0.dmg** for Apple silicon and Intel Macs. Check the release notes for signing and notarization status. The older AppLens 1.0.4 lacks newer features. Alternatively, [build MacLens from source](#build--run).
 
 Release builds can be signed with Developer ID and notarized. Local builds use an ad-hoc signature unless a signing identity is configured.
 
@@ -27,7 +28,7 @@ Build the disk image yourself:
 
 ```bash
 ./make-dmg.sh                 # native architecture
-./make-dmg.sh 1.1.0 --universal  # arm64 + x86_64 Universal Binary
+./make-dmg.sh --universal  # arm64 + x86_64 Universal Binary
 ```
 
 ## Features
@@ -140,13 +141,15 @@ MacLens reads local metadata without running discovered interpreters or activati
 ## Requirements
 
 - macOS 14 (Sonoma) or later
-- Xcode Command Line Tools (`xcode-select --install`)
+- For source builds only, Xcode Command Line Tools (`xcode-select --install`)
 
 ## Build & run
 
 ```bash
-./build.sh              # native architecture
-./build.sh --universal  # arm64 + x86_64 Universal Binary
+git clone https://github.com/Gavince/AppLens.git
+cd AppLens
+./test.sh
+./build.sh
 open MacLens.app
 ```
 
