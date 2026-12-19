@@ -209,7 +209,7 @@ struct LensGlass: DynamicProperty {
 struct LensBackdrop: View {
     @AppStorage("appAccentTheme") private var theme = AppAccentTheme.system.rawValue
     @Environment(\.colorScheme) private var scheme
-    private var glass = LensGlass()
+    var glass = LensGlass()
     var body: some View {
         ZStack {
             T.canvas
@@ -225,7 +225,7 @@ struct LensBackdrop: View {
 
 struct LensChrome: View {
     let fallback: Color
-    private var glass = LensGlass()
+    var glass = LensGlass()
     var body: some View {
         if glass.active { Rectangle().fill(.regularMaterial) }
         else { fallback }
@@ -233,7 +233,7 @@ struct LensChrome: View {
 }
 
 struct SurfaceCard<Content: View>: View {
-    private var glass = LensGlass()
+    var glass = LensGlass()
     @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = T.Space.card
     var cornerRadius: CGFloat = T.Radius.card
