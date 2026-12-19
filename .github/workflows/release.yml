@@ -85,7 +85,9 @@ jobs:
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
           fi
           dmg="build/MacLens-$version.dmg"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/AppLens"
+          for arch in arm64 x86_64; do
+            lipo -verify_arch "$arch" "$app/Contents/MacOS/AppLens"
+          done
           codesign --verify --strict --deep "$app"
           codesign --verify --strict "$dmg"
           hdiutil verify "$dmg"
