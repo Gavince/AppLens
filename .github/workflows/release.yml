@@ -85,13 +85,15 @@ jobs:
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
           fi
           dmg="build/MacLens-$version.dmg"
+          archs=$(lipo -archs "$app/Contents/MacOS/AppLens")
+          echo "Architectures $archs"
           for arch in arm64 x86_64; do
-            lipo -verify_arch "$arch" "$app/Contents/MacOS/AppLens"
+            [[ " $archs " == *" $arch "* ]] || { echo "Missing $arch"; exit 1; }
           done
           codesign --verify --strict --deep "$app"
           codesign --verify --strict "$dmg"
           hdiutil verify "$dmg"
-          shasum -a 256 -c "$dmg.sha256"
+          (cd build && shasum -a 256 -c "MacLens-$version.dmg.sha256")
           if [[ "$NOTARIZED" == true ]]; then
             xcrun stapler validate "$dmg"
             echo 'Developer ID 签名，已通过 Apple 公证。' >> release-notes.md

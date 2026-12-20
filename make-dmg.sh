@@ -62,4 +62,4 @@ else
 fi
 
 echo "built $OUT"
-shasum -a 256 "$OUT" | tee "${OUT}.sha256"
+(cd build && shasum -a 256 "${OUT##*/}") | tee "${OUT}.sha256"
