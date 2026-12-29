@@ -232,7 +232,9 @@ struct UsagePanel: View {
         let privacy = overviewPrivacy
         let key = UsageSnapshot.Key(revision:store.ledger?.updated,day:Calendar.current.startOfDay(for:now),
             period:store.period,from:store.rangeActive ? store.from : nil,to:store.rangeActive ? store.to : nil,
-            query:query,project:project,overview:page == .usage,group:store.overviewGroup,modelAwards:models && showAwards && store.group != "模型系列",prices:store.prices)
+            query:query,project:project,overview:page == .usage,group:store.overviewGroup,
+            modelFamily:models ? store.group == "模型系列" : nil,modelPrivacy:models && privacy,
+            modelAwards:models && showAwards && store.group != "模型系列",prices:store.prices)
         let snapshot = controls.snapshot?.key.sameFilters(as:key) == true ? controls.snapshot : nil
         let filtered = snapshot?.filtered ?? []
         let overview = snapshot?.info
@@ -292,7 +294,7 @@ struct UsagePanel: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:380)
                     if store.group != "模型系列" {
                         Toggle("趣味称号", isOn:$showAwards).controlSize(.small)
-                            .help("至少两个已知模型各满一万 Token 才评选，悬停称号可查看依据")
+                            .help("专项称号优先，其他模型按用途、排名或用量占比分配角色。悬停查看全部成就。全部时间的趋势按近 7 天与前 7 天同期比较")
                     }
                 }.padding(.bottom,10)
             }
@@ -331,7 +333,7 @@ struct UsagePanel: View {
                         if !privacy, let project { Text(project).font(.caption).textSelection(.enabled) }
                         if tools { toolDetails(ledger,events:filtered) }
                         else if filtered.isEmpty { Text("所选范围内没有匹配的用量记录").font(.headline) }
-                        else if models { ModelComparison(previous:snapshot.previousModels,night:snapshot.nightModels,events:filtered,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
+                        else if models { ModelComparison(snapshot:snapshot,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
                         else if !privacy { summary(snapshot) }
                         if page == .usage {
                             PeriodActivity(events:snapshot.activity,ledger:ledger,store:store,now:now)

@@ -67,7 +67,6 @@ struct DeveloperRecapData {
     let cacheHitRate: Double
     let estimatedCostLow: Double
     let estimatedCostHigh: Double
-    let cacheSavedUSD: Double
     let sessions: Int
     let deltaText: String?
     let deltaPositive: Bool
@@ -128,19 +127,6 @@ struct DeveloperRecapData {
             }
         }
 
-        // Cache savings in USD
-        var saved: Double = 0
-        for event in events where event.counts.read > 0 {
-            let asCached = event.counts
-            var asUncached = asCached
-            asUncached.input += asCached.read
-            asUncached.read = 0
-            if let uncachedRange = store.cost(event.priceKey, asUncached),
-               let cachedRange = store.cost(event.priceKey, asCached) {
-                saved += max(0, uncachedRange.lowerBound - cachedRange.lowerBound)
-            }
-        }
-
         func colorForTool(_ name: String) -> Color {
             switch UsageTool(rawValue: name) {
             case .codex: return Color(nsColor: nsColor(0x2563EB))
@@ -176,7 +162,7 @@ struct DeveloperRecapData {
             }
 
         let modelPalette: [Color] = [.indigo, .purple, .cyan]
-        let byModel = Dictionary(grouping: events.filter { !$0.model.isEmpty && $0.model != "未知模型" }, by: \.model)
+        let byModel = Dictionary(grouping: events.filter { ModelAward.known($0.model) }, by: \.model)
             .map { name, list -> (String, Int) in (name, list.reduce(0) { $0 + $1.counts.total }) }
             .sorted { $0.1 > $1.1 }
             .prefix(3)
@@ -263,7 +249,6 @@ struct DeveloperRecapData {
             cacheHitRate: hitRate,
             estimatedCostLow: insights.low,
             estimatedCostHigh: insights.high,
-            cacheSavedUSD: saved,
             sessions: max(0, insights.sessions - insights.requests),
             deltaText: deltaText,
             deltaPositive: deltaPositive,
@@ -285,11 +270,6 @@ struct DeveloperRecapData {
         return l == h ? l : "\(l) – \(h)"
     }
 
-    var plusMonthsEquivalent: Int? {
-        guard cacheSavedUSD >= 20 else { return nil }
-        return Int((cacheSavedUSD / 20.0).rounded())
-    }
-
     var leaderTitle: String? {
         guard UserDefaults.standard.bool(forKey: ModelAward.preference) || UserDefaults.standard.object(forKey: ModelAward.preference) == nil,
               models.count >= 2, models[1].tokens >= 10000, models[0].tokens > models[1].tokens else { return nil }
@@ -308,17 +288,14 @@ struct DeveloperRecapData {
         if !hideCost {
             lines.append("- API 等价估算：\(costText)")
         }
-        var cacheLine = "- 缓存读取占比：\(cacheHitRate.formatted(.percent.precision(.fractionLength(1))))"
-        if !hideCost && cacheSavedUSD >= 0.01 {
-            cacheLine += "（约节省 \(Self.formatUSD(cacheSavedUSD))" + (plusMonthsEquivalent.map { "，≈ \($0) 个月 Plus 订阅" } ?? "") + "）"
-        }
+        let cacheLine = "- 缓存读取占比：\(cacheHitRate.formatted(.percent.precision(.fractionLength(1))))"
         lines.append(cacheLine)
         lines.append("- 活跃会话：\(sessions) 次")
         if let clock = codingClock {
             lines.append("- 编码生物钟：\(clock.label)（黄金时段 \(clock.window)）")
         }
         if let peakDayLabel {
-            lines.append("- 日消耗峰值：\(peakDayLabel)")
+            lines.append((range == .all ? "- 近 14 天" : "- 每日") + peakDayLabel)
         }
         if !tools.isEmpty {
             lines.append("")
@@ -520,6 +497,7 @@ private final class RecapSheetState: ObservableObject {
         didSet { UserDefaults.standard.set(signature, forKey: "recapSignature") }
     }
     @Published var feedback = ""
+    @Published var failure: String?
 }
 
 struct DeveloperRecapSheet: View {
@@ -589,7 +567,10 @@ struct DeveloperRecapSheet: View {
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(data.markdown, forType: .string)
+                    state.feedback = ""
+                    guard NSPasteboard.general.setString(data.markdown, forType: .string) else {
+                        state.failure = "无法写入剪贴板"; return
+                    }
                     state.feedback = "已复制 Markdown"
                 } label: {
                     Label("复制 Markdown", systemImage: "doc.on.doc")
@@ -597,11 +578,14 @@ struct DeveloperRecapSheet: View {
                 .buttonStyle(GhostButtonStyle())
 
                 Button {
+                    state.feedback = ""
                     if let img = renderPoster(data: data, theme: state.theme, layout: state.layout) {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.writeObjects([img])
+                        guard NSPasteboard.general.writeObjects([img]) else {
+                            state.failure = "无法写入剪贴板"; return
+                        }
                         state.feedback = "已复制 2x 高清图片，可直接粘贴分享"
-                    }
+                    } else { state.failure = "无法生成图片" }
                 } label: {
                     Label("复制图片", systemImage: "photo.on.rectangle")
                 }
@@ -616,7 +600,11 @@ struct DeveloperRecapSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 930, height: 630)
+        .frame(width:min(930, (NSScreen.main?.visibleFrame.width ?? 990) - 60),
+               height:min(630, (NSScreen.main?.visibleFrame.height ?? 730) - 100))
+        .alert("导出失败", isPresented: Binding(get: { state.failure != nil }, set: { if !$0 { state.failure = nil } })) {
+            Button("好") { state.failure = nil }
+        } message: { Text(state.failure ?? "") }
         .background(T.canvas)
         .onAppear {
             if store.ledger == nil { store.loadTools() }
@@ -632,16 +620,18 @@ struct DeveloperRecapSheet: View {
 
     @MainActor
     private func savePoster(data: DeveloperRecapData, theme: RecapTheme, layout: RecapLayout) {
+        state.feedback = ""
         guard let image = renderPoster(data: data, theme: theme, layout: layout),
               let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else { return }
+              let png = rep.representation(using: .png, properties: [:]) else { state.failure = "无法生成 PNG 图片"; return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         let tag = layout == .portrait ? "Portrait" : "Card"
         panel.nameFieldStringValue = "MacLens-Recap-\(state.range.rawValue)-\(tag).png"
         if panel.runModal() == .OK, let url = panel.url {
-            try? png.write(to: url, options: .atomic)
+            do { try png.write(to: url, options: .atomic) }
+            catch { state.failure = error.localizedDescription; return }
             state.feedback = "已保存到 \(url.lastPathComponent)"
         }
     }

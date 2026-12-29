@@ -72,68 +72,135 @@ struct UsageBreakdown: View {
     }
 }
 
+private struct ModelAwardBadge: View {
+    let award: ModelAward
+    @Environment(\.colorScheme) private var scheme
+
+    private var tint: Color {
+        let pair: (UInt32, UInt32)
+        switch award.symbol {
+        case "crown.fill": pair = (0x915500, 0xFFD06A)
+        case "banknote": pair = (0xB63340, 0xFF959C)
+        case "flame.fill": pair = (0xAD4200, 0xFFAC72)
+        case "diamond.fill": pair = (0x007448, 0x62E9AE)
+        case "brain": pair = (0x8034AD, 0xDBA0FF)
+        case "moon.fill": pair = (0x4942B3, 0xB5ADFF)
+        case "bolt.fill": pair = (0x145CC4, 0x85BDFF)
+        case "sparkles": pair = (0xAF286D, 0xFF9CCE)
+        case "snowflake": pair = (0x09648D, 0x88DAFF)
+        case "medal.fill": pair = (0x455E89, 0xBBCEFA)
+        case "star.fill": pair = (0x995600, 0xFFCB70)
+        case "checkmark.seal.fill": pair = (0x5347B0, 0xC2B5FF)
+        case "leaf.fill": pair = (0x397124, 0xAFE38E)
+        case "square.stack.3d.up.fill": pair = (0x165FB0, 0x87C3FF)
+        default: pair = (0x006F70, 0x64E2D9)
+        }
+        return Color(nsColor: nsColor(scheme == .dark ? pair.1 : pair.0))
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: award.symbol == "banknote" ? "banknote.fill" : award.symbol)
+                .font(.system(size: 12, weight: .semibold))
+            Text(award.title).font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(tint).padding(.horizontal, 7).padding(.vertical, 3)
+        .background(tint.opacity(scheme == .dark ? 0.16 : 0.09), in: Capsule())
+        .fixedSize().help(award.reason)
+    }
+}
+
+private struct RankedModelName: View {
+    let name, sources: String
+    let award: ModelAward?
+    @Environment(\.colorScheme) private var scheme
+
+    private static let logos = NSCache<NSString, NSImage>()
+
+    private var logo: NSImage? {
+        let brand: String
+        switch TokenEvent.family(name) {
+        case "GPT", "OpenAI o 系列", "Codex": brand = "openai"
+        case "Claude", "DeepSeek", "Gemini", "Grok", "Qwen", "Kimi", "Mistral":
+            brand = TokenEvent.family(name).lowercased()
+        case "Llama": brand = "meta"
+        default:
+            guard name == "OpenAI o 系列" else { return nil }
+            brand = "openai"
+        }
+        let key = brand + (scheme == .dark ? "-dark" : "-light")
+        if let image = Self.logos.object(forKey: key as NSString) { return image }
+        guard let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "ModelLogos"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        Self.logos.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            if name.hasPrefix("Antigravity #") && sources == "Antigravity" {
+                AccountIdentity.antigravity.icon(size: 26)
+                    .help("来源工具为 Antigravity，日志未提供对应模型名称")
+            } else if let logo {
+                Image(nsImage: logo).renderingMode(.original).resizable()
+                    .interpolation(.high).scaledToFit().frame(width: 24, height: 24)
+                    .frame(width: 26).accessibilityHidden(true)
+            } else {
+                Image(systemName: "cpu").foregroundStyle(.secondary).frame(width: 26)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        Text(name).bold().fixedSize()
+                        if let award { ModelAwardBadge(award: award) }
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name).bold().lineLimit(1).truncationMode(.middle)
+                        if let award { ModelAwardBadge(award: award) }
+                    }
+                }
+                Text(sources).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }.help(name + " · " + sources)
+    }
+}
+
 struct ModelComparison: View {
-    @AppStorage(ModelAward.preference) private var showAwards = true
-    var previous = [String:Int]()
-    var night = [String:Int]()
+    let snapshot: UsageSnapshot
     private final class Controls: ObservableObject {
         @Published var order = 0
         @Published var reverse = false
     }
     @StateObject private var controls = Controls()
-    let events:[TokenEvent]
     let family:Bool
     @ObservedObject var store:TokenStore
     @AppStorage("tokenNotation") private var notation = TokenNotation.compact
     var privacy = false
     private var columns: [String] { ["Token 总量","非缓存","缓存读取占比"] + (privacy ? [] : ["估算 USD"]) }
-    private struct Row:Identifiable {
-        let id:String
-        let sources:String
-        let info:UsageInsights
-        let events:[TokenEvent]
-        var metrics:[Double] {
-            let c = info.counts
-            return [Double(c.total),Double(c.input+c.output),Double(c.read)/Double(max(c.total,1)),info.quotes.isEmpty ? -1 : info.high]
-        }
-        var cost:String {
-            guard !info.quotes.isEmpty else { return "—" }
-            let partial = info.quotes.count < info.totals.count
-            let range = info.high > info.low
-            return (partial ? "部分 " : "") + String(format:"%.4f",info.low) + (range ? String(format:"–%.4f",info.high) : "")
-        }
-    }
-    private var rows:[Row] {
-        Dictionary(grouping:events){family ? TokenEvent.family($0.model) : $0.model}.map { key, group in
-            Row(id:key,sources:Set(group.map(\.tool)).sorted().joined(separator:" · "),
-                info:UsageInsights(events:group,period:.all,previous:0,prices:store.prices,cost:store.cost),events:group)
-        }.sorted {
+    private var rows:[UsageSnapshot.ModelRow] {
+        snapshot.modelRows.sorted {
             let a = $0.metrics[controls.order], b = $1.metrics[controls.order]
             if a == b { return $0.id < $1.id }
             if a < 0 || b < 0 { return a > b }
             return controls.reverse ? a < b : a > b
         }
     }
-    private func titles(_ list: [Row]) -> [String:ModelAward] {
-        guard showAwards && !family else { return [:] }
-        return ModelAward.assign(list.map { row in
-            let info = row.info
-            return ModelAward.Sample(name:row.id,total:info.counts.total,previous:previous[row.id] ?? 0,
-                records:row.events.count,night:night[row.id] ?? 0,
-                projects:privacy ? 0 : Set(row.events.lazy.map(\.cwd).filter { !$0.isEmpty }).count,
-                cache:info.cacheReadRatio,cost:privacy || info.coverage < 1 ? nil : info.high)
-        })
-    }
     var body:some View {
         let list = rows
-        let awards = titles(list)
+        let awards = snapshot.awards
         let total = list.reduce(0) { $0 + $1.info.counts.total }
         return SurfaceCard(padding:14) {
             VStack(alignment:.leading,spacing:12) {
                 if let leader = list.first(where: { awards[$0.id]?.title == "首席牛马" }) {
                     let share = Double(leader.info.counts.total) / Double(max(1,total))
-                    Label("\(leader.id) 扛下了本期 \(share.formatted(.percent.precision(.fractionLength(1)))) 的 Token", systemImage:"crown.fill")
-                        .font(.callout.weight(.medium)).foregroundStyle(.indigo).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Image(systemName:"crown.fill").foregroundStyle(.yellow.gradient)
+                            .font(.title3).accessibilityHidden(true)
+                        Text("本期 MVP").font(.callout.bold())
+                        Text(leader.id).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Text("扛下了本期 \(share.formatted(.percent.precision(.fractionLength(1)))) 的 Token")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize()
+                    }
                 }
                 HStack {
                     Text(family ? "模型系列" : "模型与来源").bold()
@@ -153,24 +220,27 @@ struct ModelComparison: View {
                         UsageBreakdown(events:row.events,dimensions:privacy ? ["工具"] : ["工具","工作目录","会话"]).id(privacy)
                     } label: {
                         HStack {
-                            VStack(alignment:.leading) {
-                                HStack(spacing:6) {
-                                    Text(row.id).bold().lineLimit(1).truncationMode(.middle).help(row.id)
-                                    if let award = awards[row.id] {
-                                        Label(award.title,systemImage:award.symbol)
-                                            .font(.caption2.weight(.medium)).foregroundStyle(.indigo)
-                                            .padding(.horizontal,6).padding(.vertical,2)
-                                            .background(.indigo.opacity(0.09),in:Capsule())
-                                            .fixedSize().help(award.reason)
-                                    }
+                            RankedModelName(name: row.id, sources: row.sources, award: awards[row.id])
+                            Spacer(minLength: 2)
+                            let share = Double(row.info.counts.total) / Double(max(1,total))
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(notation.display(row.info.counts.total)).fontWeight(.semibold)
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                                HStack(spacing: 5) {
+                                    GeometryReader { geo in
+                                        Capsule().fill(Color.secondary.opacity(0.15))
+                                            .overlay(alignment: .leading) {
+                                                Capsule().fill(Color.accentColor)
+                                                    .frame(width: geo.size.width * CGFloat(share))
+                                            }
+                                    }.frame(height: 4).accessibilityHidden(true)
+                                    Text(share > 0 && share < 0.001 ? "<0.1%" : share.formatted(.percent.precision(.fractionLength(1))))
+                                        .font(.caption2).foregroundStyle(.secondary).fixedSize()
                                 }
-                                Text(row.sources).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(notation.display(row.info.counts.total)).frame(width:100,alignment:.trailing)
-                            Text(notation.display(row.info.counts.input + row.info.counts.output)).frame(width:100,alignment:.trailing)
+                            }.frame(width:100,alignment:.trailing).help("占所选范围 Token 总量的比例")
+                            Text(notation.display(row.info.counts.input + row.info.counts.output)).lineLimit(1).minimumScaleFactor(0.75).frame(width:100,alignment:.trailing)
                             Text(row.metrics[2].formatted(.percent.precision(.fractionLength(1)))).frame(width:100,alignment:.trailing)
-                            if !privacy { Text(row.cost).frame(width:150,alignment:.trailing) }
+                            if !privacy { Text(row.cost).lineLimit(1).minimumScaleFactor(0.75).frame(width:150,alignment:.trailing) }
                         }
                     }
                 }

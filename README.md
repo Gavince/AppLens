@@ -14,7 +14,7 @@
 - **追踪 AI 用量**：按工具、模型或工作目录查看用量趋势，掌握订阅剩余额度和重置时间。
 - **分析成本**：查看已定价模型的 API 等价成本和计价覆盖率。估算值不代表实际账单。
 
-MacLens 使用 SwiftUI 原生开发，无第三方依赖，可直接用 `swiftc` 构建。支持 **`⌘K` 应用内快速跳转**（页面、项目、本地模型、监听端口），并在侧栏左下角提供「设置（`⌘,`）」调整外观模式、主题强调色与字号缩放。
+MacLens 使用 SwiftUI 原生开发，无第三方运行时框架依赖，可直接用 `swiftc` 构建。支持 **`⌘K` 应用内快速跳转**（页面、项目、本地模型、监听端口），并在侧栏左下角提供「设置（`⌘,`）」调整外观模式、主题强调色与字号缩放。
 
 <img src="Assets/icon-1024.png" alt="MacLens" width="128">
 
@@ -22,7 +22,7 @@ MacLens 使用 SwiftUI 原生开发，无第三方依赖，可直接用 `swiftc`
 
 [产品官网](https://gavince.github.io/AppLens/) · [最新发布版](https://github.com/Gavince/AppLens/releases/latest) · [全部版本](https://github.com/Gavince/AppLens/releases)
 
-需要 **macOS 14 或更新版本**。本文介绍当前源码中的功能。请下载 **MacLens-1.3.0.dmg**（Apple 芯片与 Intel 通用），并核对发布页的签名与公证说明。旧版 AppLens 1.0.4 不包含当前全部功能。体验当前 MacLens 可[从源码构建](#构建与运行)。
+需要 **macOS 14 或更新版本**。本文介绍当前源码中的功能。请下载 **MacLens-1.3.1.dmg**（Apple 芯片与 Intel 通用），并核对发布页的签名与公证说明。旧版 AppLens 1.0.4 不包含当前全部功能。体验当前 MacLens 可[从源码构建](#构建与运行)。
 
 发布版可配置 Developer ID 签名和公证。本地构建在未指定签名身份时使用临时签名。也可以自行制作安装包。
 
@@ -162,6 +162,8 @@ Harness 扫描 `~/.dsh/sessions`，也支持应用进程中已设置的绝对路
 - 从源码构建需安装 Xcode 命令行工具（`xcode-select --install`）
 
 ## 构建与运行
+
+首次构建需要 Python 3 和网络连接，以下载并校验 Lobe Icons 2.13.0。后续构建复用本地缓存，应用显示图标无需联网。
 
 ```bash
 git clone https://github.com/Gavince/AppLens.git

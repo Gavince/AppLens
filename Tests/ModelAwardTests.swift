@@ -31,6 +31,20 @@ import Foundation
         precondition(titles["C"]?.title == "吞金巨兽")
         precondition(titles.mapValues(\.title) == ModelAward.assign(priced.reversed()).mapValues(\.title))
         precondition(ModelAward.assign([sample("A",500000,previous:500000),other])["B"]?.title == "黑马新秀")
+        let examples = [top, sample("gemini-4-neon", 210000), sample("codex-auto-review", 60000),
+                        sample("gemini-4-hydrogen-tiered-high", 57000), sample("small", 1), sample("zero", 0)]
+        let roles = ModelAward.displayTitles(examples)
+        precondition(roles["A"]?.title == "首席牛马")
+        precondition(roles["gemini-4-neon"]?.title == "王牌副手")
+        precondition(roles["codex-auto-review"]?.title == "代码判官")
+        precondition(roles["gemini-4-hydrogen-tiered-high"]?.title == "中坚力量")
+        precondition(roles["small"]?.title == "轻量体验" && roles["zero"] == nil)
+        precondition(roles.mapValues(\.title) == ModelAward.displayTitles(examples.reversed()).mapValues(\.title))
+        let hidden = ModelAward.displayTitles([top, other, sample("Antigravity #1427", 900000)])
+        precondition(hidden["Antigravity #1427"] == nil && hidden["A"]?.title == "首席牛马")
+        precondition(ModelAward.displayTitles([top, sample("tiny", 1)])["tiny"]?.title == "轻量体验")
+        let multi = ModelAward.assign([sample("A",500000,cache:0.97),other])
+        precondition(multi["A"]?.reason.contains("记忆大师") == true)
         print("ModelAwardTests passed")
     }
 }

@@ -20,7 +20,7 @@ Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
 [Product site](https://gavince.github.io/AppLens/) · [Latest release](https://github.com/Gavince/AppLens/releases/latest) · [All releases](https://github.com/Gavince/AppLens/releases)
 
-Requires **macOS 14 or later**. This README describes the source tree. Choose **MacLens-1.3.0.dmg** for Apple silicon and Intel Macs. Check the release notes for signing and notarization status. The older AppLens 1.0.4 lacks newer features. Alternatively, [build MacLens from source](#build--run).
+Requires **macOS 14 or later**. This README describes the source tree. Choose **MacLens-1.3.1.dmg** for Apple silicon and Intel Macs. Check the release notes for signing and notarization status. The older AppLens 1.0.4 lacks newer features. Alternatively, [build MacLens from source](#build--run).
 
 Release builds can be signed with Developer ID and notarized. Local builds use an ad-hoc signature unless a signing identity is configured.
 
@@ -146,6 +146,8 @@ MacLens reads local metadata without running discovered interpreters or activati
 - For source builds only, Xcode Command Line Tools (`xcode-select --install`)
 
 ## Build & run
+
+The first build uses Python 3 and network access to fetch and verify Lobe Icons 2.13.0. Subsequent builds reuse cached assets. Icons work offline in the app.
 
 ```bash
 git clone https://github.com/Gavince/AppLens.git

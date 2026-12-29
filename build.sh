@@ -8,6 +8,9 @@ if [ "${1:-}" = "--universal" ]; then
   UNIVERSAL=1
 fi
 
+# Verify bundled third-party resources before starting the Swift build.
+python3 Assets/ModelLogos/prepare.py
+(cd .build/ModelLogos && shasum -a 256 -c ../../Assets/ModelLogos/SHA256SUMS --quiet)
 mkdir -p .build/cache .build/tmp build
 export TMPDIR="$PWD/.build/tmp"
 
@@ -39,6 +42,10 @@ if [ -n "${APPLENS_BUILD_VERSION:-}" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APPLENS_BUILD_VERSION" "$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APPLENS_BUILD_VERSION" "$APP/Contents/Info.plist"
 fi
+mkdir -p "$APP/Contents/Resources/ModelLogos"
+while read -r digest asset; do
+  cp ".build/ModelLogos/$asset" "$APP/Contents/Resources/ModelLogos/"
+done < Assets/ModelLogos/SHA256SUMS
 cp Assets/AppLens.icns "$APP/Contents/Resources/AppLens.icns"
 if [ -n "${APPLENS_SIGN_IDENTITY:-}" ]; then
   signing_flags=()

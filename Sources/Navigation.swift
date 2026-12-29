@@ -12,10 +12,20 @@ enum LensSection: String, CaseIterable, Identifiable {
         case .software: return "square.grid.2x2"
         case .environment: return "terminal"
         case .projects: return "folder"
-        case .models: return "brain.head.profile"
+        case .models: return "cube"
         case .usage: return "chart.bar"
         }
     }
+    var sidebarColor: Color {
+        switch self {
+        case .mac, .software: return .blue
+        case .live, .storage: return .teal
+        case .environment, .usage: return .indigo
+        case .projects: return .orange
+        case .models: return .purple
+        }
+    }
+
     var pages: [LensPage] {
         switch self {
         case .mac: return [.mac]
@@ -124,54 +134,52 @@ extension ContentView {
             Section(language == .en ? "Development & AI" : "开发与 AI") { sidebarRows([.environment,.projects,.models,.usage]) }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Divider()
+        .environment(\.defaultMinListRowHeight, 38)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable().interpolation(.high).frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
+                    Text("MacLens").font(.system(size: 18, weight: .bold, design: .rounded))
+                }
                 Button {
                     ui.showCommandPalette = true
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(T.text2)
-                        Text(language == .en ? "Jump" : "快速跳转")
-                            .font(T.Font.bodyMedium)
-                            .foregroundStyle(T.text2)
-                        Spacer()
-                        Text("⌘K")
-                            .font(T.Font.micro)
-                            .foregroundStyle(T.text3)
+                        Text(language == .en ? "Quick Jump" : "快速跳转").lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text("⌘K").font(.system(size: 11, weight: .medium))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9).frame(height: 30)
+                    .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("k", modifiers: .command)
-                .help("快速跳转页面、项目、模型、应用或端口 (⌘K)")
-
-                Divider().opacity(0.5)
-
+                .help(language == .en ? "Quick Jump (⌘K)" : "快速跳转页面、项目、模型、应用或端口 (⌘K)")
+            }
+            .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 8)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
                 SettingsLink {
-                    HStack(spacing: 8) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(T.text2)
+                    HStack(spacing: 10) {
+                        Image(systemName: "gearshape").frame(width: 23)
                         Text(language == .en ? "Settings" : "设置")
-                            .font(T.Font.body)
-                            .foregroundStyle(T.text1)
                         Spacer()
-                        Text("⌘,")
-                            .font(T.Font.micro)
-                            .foregroundStyle(T.text3)
+                        Text("⌘,").font(.caption).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .contentShape(Rectangle())
+                    .font(T.Font.bodyMedium)
+                    .padding(.vertical, 12).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("打开应用设置 (⌘,)")
-            }
+                .help(language == .en ? "Settings (⌘,)" : "打开应用设置 (⌘,)")
+            }.padding(.horizontal, 16)
         }
     }
 
@@ -186,8 +194,20 @@ extension ContentView {
 
     private func sidebarRows(_ sections: [LensSection]) -> some View {
         ForEach(sections) { section in
-            Label(language.title(section), systemImage: section.icon)
-                .tag(section)
+            HStack(spacing: 10) {
+                Image(systemName: section.icon)
+                    .symbolRenderingMode(.monochrome)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(currentSection == section ? Color.primary : section.sidebarColor)
+                    .frame(width: 23, height: 23)
+                    .accessibilityHidden(true)
+                Text(language.title(section))
+                    .font(.system(size: 13, weight: currentSection == section ? .semibold : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.88)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .tag(section)
         }
     }
 

@@ -46,5 +46,20 @@ import Foundation
             precondition(result.info?.counts.total == sample.count && result.trend?.total == sample.count)
         }
         print("20k synthetic events, snapshot:",elapsed)
+        var key = UsageSnapshot.Key(revision:now,day:start,period:.all,from:nil,to:nil,query:"",project:nil,overview:false,group:"",modelFamily:false,modelAwards:true,prices:[:])
+        let rankingTime = clock.measure {
+            let ranking = UsageSnapshot(key:key,events:sample,now:now,end:now)!
+            precondition(ranking.modelRows.first?.info.counts.total == 20000)
+        }
+        print("20k model snapshot:", rankingTime)
+        let history = [event(-8,20000),event(-1,50000),event(-30,1000000),
+            TokenEvent(date:start,tool:"Test",session:"2",cwd:"",model:"GPT",counts:TokenCounts(input:2000000))]
+        let all = UsageSnapshot(key:key,events:history,now:now,end:now)!
+        precondition(all.awards["Sample"]?.title == "当红炸子鸡")
+        precondition(all.awards["Sample"]?.reason.contains("近 7 天") == true)
+        key.modelPrivacy = true
+        precondition(!key.sameFilters(as:all.key))
+        key.modelFamily = true
+        precondition(UsageSnapshot(key:key,events:history,now:now,end:now)!.awards.isEmpty)
     }
 }
