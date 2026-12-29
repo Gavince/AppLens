@@ -20,7 +20,7 @@ MacLens 使用 SwiftUI 原生开发，无第三方运行时框架依赖，可直
 
 ## 下载
 
-[产品官网](https://gavince.github.io/AppLens/) · [最新发布版](https://github.com/Gavince/AppLens/releases/latest) · [全部版本](https://github.com/Gavince/AppLens/releases)
+[产品官网](https://gavince.github.io/MacLens/) · [最新发布版](https://github.com/Gavince/MacLens/releases/latest) · [全部版本](https://github.com/Gavince/MacLens/releases)
 
 需要 **macOS 14 或更新版本**。本文介绍当前源码中的功能。请下载 **MacLens-1.3.1.dmg**（Apple 芯片与 Intel 通用），并核对发布页的签名与公证说明。旧版 AppLens 1.0.4 不包含当前全部功能。体验当前 MacLens 可[从源码构建](#构建与运行)。
 
@@ -166,8 +166,8 @@ Harness 扫描 `~/.dsh/sessions`，也支持应用进程中已设置的绝对路
 首次构建需要 Python 3 和网络连接，以下载并校验 Lobe Icons 2.13.0。后续构建复用本地缓存，应用显示图标无需联网。
 
 ```bash
-git clone https://github.com/Gavince/AppLens.git
-cd AppLens
+git clone https://github.com/Gavince/MacLens.git
+cd MacLens
 ./test.sh
 ./build.sh
 open MacLens.app

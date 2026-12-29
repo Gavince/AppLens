@@ -75,7 +75,7 @@ final class AppUpdater: ObservableObject {
                         version: clean,
                         title: release.name?.isEmpty == false ? release.name! : "MacLens v\(clean)",
                         notes: release.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                        pageURL: URL(string: release.html_url) ?? URL(string: "https://github.com/Gavince/AppLens/releases")!,
+                        pageURL: URL(string: release.html_url) ?? URL(string: "https://github.com/Gavince/MacLens/releases")!,
                         downloadURL: dmg,
                         publishedAt: published
                     )
@@ -94,7 +94,7 @@ final class AppUpdater: ObservableObject {
     }
 
     private func fetchLatest() async throws -> GitHubRelease {
-        let url = URL(string: "https://api.github.com/repos/Gavince/AppLens/releases/latest")!
+        let url = URL(string: "https://api.github.com/repos/Gavince/MacLens/releases/latest")!
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -184,7 +184,7 @@ struct AppUpdateSheet: View {
                     .buttonStyle(PrimaryButtonStyle())
                 } else {
                     Button("前往 Releases ↗") {
-                        NSWorkspace.shared.open(URL(string: "https://github.com/Gavince/AppLens/releases")!)
+                        NSWorkspace.shared.open(URL(string: "https://github.com/Gavince/MacLens/releases")!)
                     }
                     .buttonStyle(GhostButtonStyle())
                 }
