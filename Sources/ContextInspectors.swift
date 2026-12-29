@@ -393,7 +393,7 @@ extension ContentView {
                                 Text("\(reclaimable.count) 个日常应用")
                                     .font(.system(size: 10)).foregroundStyle(T.text3)
                             }
-                            Text("已自动保护终端、IDE 与应用透视自身，仅关闭高内存浏览器/聊天等日常软件。")
+                            Text("已自动保护终端、IDE 与 MacLens 自身，仅关闭高内存浏览器/聊天等日常软件。")
                                 .font(.system(size: 10.5)).foregroundStyle(T.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                             Button {
@@ -452,8 +452,8 @@ extension ContentView {
                 metric("总进程数", "\(monitor.totalProcessCount)")
             }
             HStack(spacing: 8) {
-                metric("活跃应用", "\(monitor.groups.count) 个")
-                metric("活跃应用 RSS", liveBytes(appMemTotal))
+                metric("活跃任务", "\(monitor.groups.count) 个")
+                metric("活跃任务 RSS", liveBytes(appMemTotal))
             }
 
             Divider().overlay(T.border1)
@@ -582,7 +582,16 @@ extension ContentView {
                                     navigate(.projects)
                                     workspace.selection = path
                                     ui.query = path
-                                })
+                                },
+                                openServices: {
+                                    navigate(.services)
+                                    ui.query = String(child.pid)
+                                },
+                                openLaunch: {
+                                    navigate(.launch)
+                                    ui.query = child.name
+                                },
+                                launchPrograms: inv.launchItems.map(\.program))
                     .id(g.id)
             }
         } else {
@@ -667,6 +676,21 @@ extension ContentView {
             }
 
             HStack(spacing: 8) {
+                if let jump = LiveJump.destination(
+                    path: g.path,
+                    cwd: nil,
+                    projects: development.snapshot.index.projects.values.map(\.id),
+                    ports: inv.ports.map { (pid: $0.pid, process: $0.processName) },
+                    pid: g.children.first?.pid ?? 0,
+                    launchPrograms: inv.launchItems.map(\.program)
+                ) {
+                    Button(jump.page == .projects ? "查看项目" : jump.page == .services ? "查看服务" : "查看启动项") {
+                        navigate(jump.page)
+                        ui.query = jump.query
+                        if jump.page == .projects { workspace.selection = jump.query }
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                }
                 if inv.apps.contains(where: { $0.id == g.path }) {
                     Button("查看磁盘占用") {
                         ui.selection = g.path

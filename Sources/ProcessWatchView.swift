@@ -183,6 +183,9 @@ struct ProcessLocation: View {
     let projects: [String]
     let refresh: () -> Void
     let openProject: (String) -> Void
+    var openServices: (() -> Void)? = nil
+    var openLaunch: (() -> Void)? = nil
+    var launchPrograms: [String] = []
     @StateObject private var state = ProcessLocationState()
 
     var body: some View {
@@ -212,6 +215,13 @@ struct ProcessLocation: View {
                 ForEach(matches) { port in
                     Text(port.addresses.map { $0 + ":" + String(port.port) }.joined(separator: " · ")).monospacedDigit().textSelection(.enabled)
                 }
+                if let openServices {
+                    Button("查看服务与端口", action: openServices)
+                }
+            }
+            if launchPrograms.contains(where: { child.name.localizedCaseInsensitiveContains(URL(fileURLWithPath: $0).lastPathComponent) || ($0 as NSString).lastPathComponent == child.name }),
+               let openLaunch {
+                Button("查看启动项", action: openLaunch)
             }
             Text("选中时采样").font(.caption).foregroundStyle(.secondary)
         }

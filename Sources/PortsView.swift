@@ -119,7 +119,8 @@ extension ContentView {
                 }.listStyle(.plain).scrollContentBackground(.hidden)
             }
         }.frame(minWidth: 520).background(T.bgBase)
-        .onAppear { development.loadIfNeeded(); if inv.serviceTimeline.updated == nil { inv.scanPorts() } }
+        .task { await development.loadIfVisible() }
+        .onAppear { if inv.serviceTimeline.updated == nil { inv.scanPorts() } }
         .task(id: ui.automaticPorts) {
             while ui.automaticPorts && !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }

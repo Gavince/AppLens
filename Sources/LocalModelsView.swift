@@ -9,6 +9,7 @@ extension ContentView {
         case "数据集": list = list.filter { $0.provider == .hfDataset }
         case "项目引用": list = list.filter { workspace.links?.matches[$0.id] != nil }
         case "回收候选": list = list.filter { recoveryCandidate($0) }
+        case "建议移除": list = list.filter { removalSuggestion($0) }
         case "待检查": list = list.filter { $0.scanIssue != nil }
         case "共享权重": list = list.filter { $0.sharedWeights }
         case "名称相近": list = list.filter { $0.hasRelatedModel }
@@ -28,6 +29,13 @@ extension ContentView {
             $0.displayName.lowercased().contains(q)
                 || $0.provider.rawValue.lowercased().contains(q)
         }
+    }
+
+    func removalSuggestion(_ item: LocalModelItem) -> Bool {
+        let loaded = ui.runtime?.match(item) != nil
+        let referenced = workspace.links?.matches[item.id] != nil
+        let last = item.manifestDigest.flatMap { ui.lastLoaded[$0] }
+        return ModelRemovalHint.suggest(modified: item.modified, lastLoaded: last, referenced: referenced, loaded: loaded, now: Date(), days: 30)
     }
 
     var selectedLocalModel: LocalModelItem? {
@@ -73,7 +81,7 @@ extension ContentView {
 
             if modelSelectionCount > 0 { modelsBatchBar }
         }
-        .onAppear { development.loadIfNeeded() }
+        .task { await development.loadIfVisible() }
         .frame(minWidth: 520)
         .background(T.bgBase)
     }
@@ -169,8 +177,8 @@ extension ContentView {
     private var modelsFilterBar: some View {
         HStack(spacing:6) {
             Picker("类型",selection:$ui.modelScope) {
-                ForEach(["全部","模型","数据集","待检查","项目引用","回收候选","共享权重","名称相近"],id:\.self) { Text($0) }
-            }.labelsHidden().frame(width:108)
+                ForEach(["全部","模型","数据集","待检查","项目引用","回收候选","建议移除","共享权重","名称相近"],id:\.self) { Text($0) }
+            }.labelsHidden().frame(width:128)
             Menu(ui.modelProviderFilter?.rawValue ?? "所有来源") {
                 Button("所有来源") { ui.modelProviderFilter = nil }
                 ForEach(AIModelProvider.allCases) { p in
@@ -231,6 +239,9 @@ extension ContentView {
                         Text("上次观察加载 " + relativeDate(date)).foregroundStyle(T.text2)
                     } else {
                         Text("更新于 " + relativeDate(item.modified)).foregroundStyle(T.text2)
+                    }
+                    if removalSuggestion(item) {
+                        Text(ModelRemovalHint.hint).foregroundStyle(T.amber)
                     }
                 }.font(.caption)
             }

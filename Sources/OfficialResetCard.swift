@@ -7,16 +7,21 @@ struct ResetWatchCard: View {
         SurfaceCard(padding: T.Space.card) {
             VStack(alignment: .leading, spacing: 14) {
                 CardHeader("额度重置预告", icon: "arrow.triangle.2.circlepath", color: T.blue) {
-                    if watch.failures.isEmpty, let date = watch.lastSuccess.values.min() {
-                        Text("检测于 " + stamp(date)).font(.caption).foregroundStyle(T.text2)
-                    }
+                    Text(OfficialReset.scheduleText).font(.caption).foregroundStyle(T.text2)
+                        .help("每天按本机时间检测。若错过时段，或上次失败，会在冷却后补查。")
                     if watch.loading {
                         ProgressView().controlSize(.small)
                     } else {
                         Button { Task { await watch.refresh(force:true) } } label: {
                             Image(systemName:"arrow.clockwise").foregroundStyle(T.text2)
-                        }.buttonStyle(.borderless).help("检测官方临时重置公告")
+                        }.buttonStyle(.borderless).help("手动检测重置预告")
                     }
+                }
+                if let shared = ResetWatchCopy.sharedFailure(watch.failures) {
+                    Text("这次没读到公开主页：" + shared + "。下面是上次成功读到的内容。")
+                        .font(.caption)
+                        .foregroundStyle(T.amber)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(OfficialReset.Person.watched.enumerated()),id:\.element.handle) { index, person in
                     if index > 0 { Divider() }
@@ -32,45 +37,41 @@ struct ResetWatchCard: View {
         date.formatted(.dateTime.month().day().hour().minute())
     }
 
-    private func presentation(_ status:OfficialReset.Forecast, now:Date) -> (String,Color,String) {
-        switch status {
-        case .idle: return ("暂无预告",.secondary,"暂无新的重置时间")
-        case .pending: return ("已发预告",.blue,"具体时间待确认")
-        case .completed: return ("已宣布完成",.green,"官方已确认本次重置")
-        case .expired: return ("预计时间已过",.secondary,"等待官方确认")
-        case .running: return ("正在重置",.purple,"官方已宣布开始重置")
-        case .timed(let date,let deadline):
-            let seconds = date.timeIntervalSince(now)
-            let text = "预计 " + stamp(date) + (deadline ? " 前" : " 左右")
-            if seconds <= 3600 { return ("临近重置",.red,text) }
-            if seconds <= 10800 { return ("即将重置",.orange,text) }
-            return ("已发预告",.blue,text)
+    private func tint(_ name: String) -> Color {
+        switch name {
+        case "blue": return .blue
+        case "green": return .green
+        case "purple": return .purple
+        case "red": return .red
+        case "orange": return .orange
+        default: return .secondary
         }
     }
 
     private func row(_ person:OfficialReset.Person, now:Date) -> some View {
         let notice = watch.latest(person,now:now)
         let status = OfficialReset.Forecast.status(notice,now:now)
-        let (label,color,summary) = presentation(status,now:now)
-        let identity: AccountIdentity = person.product == "Codex" ? .codex : .antigravity
         let failed = watch.failures[person.handle] != nil
+        let shared = ResetWatchCopy.sharedFailure(watch.failures) != nil
+        let copy = ResetWatchCopy.row(failed: failed, reason: watch.failures[person.handle],
+                                      lastSuccess: watch.lastSuccess[person.handle], notice: notice, now: now,
+                                      includeReason: !shared)
+        let identity: AccountIdentity = person.product == "Codex" ? .codex : .antigravity
+        let color = tint(copy.tintName)
         return VStack(alignment:.leading,spacing:7) {
             HStack(spacing:8) {
                 identity.icon(size:22).accessibilityHidden(true)
                 Text(person.product).font(.headline)
-                Text(failed ? "暂不可达" : label).font(.caption.bold())
-                    .foregroundStyle(failed ? Color.orange : color)
+                Text(copy.badge).font(.caption.bold())
+                    .foregroundStyle(color)
                     .padding(.horizontal,7).padding(.vertical,3)
-                    .background((failed ? Color.orange : color).opacity(0.10),in:Capsule())
+                    .background(color.opacity(0.10),in:Capsule())
                 Spacer()
-                if failed, let profileURL = URL(string:"https://x.com/\(person.handle)") {
-                    Link("主页 ↗",destination:profileURL).font(.caption)
-                }
                 if let notice { Link("原文 ↗",destination:notice.link).font(.caption) }
-                else if !failed, let url = URL(string:"https://x.com/\(person.handle)") { Link("主页 ↗",destination:url).font(.caption) }
+                else if let url = URL(string:"https://x.com/\(person.handle)") { Link("主页 ↗",destination:url).font(.caption) }
             }
             HStack {
-                Text(summary)
+                Text(copy.headline)
                     .font(.callout.weight(.semibold))
                 Spacer()
                 if case .timed(let date,let deadline) = status {
@@ -82,16 +83,17 @@ struct ResetWatchCard: View {
                     }
                 }
             }
-            if let notice {
-                let quote = OfficialReset.excerpt(notice.text)
+            if let quote = copy.quote, let notice {
                 Text(quote).font(.callout).lineLimit(2).help(quote).textSelection(.enabled)
-                Text((status == .idle ? "历史公告 · " : "") + person.name + " · " + stamp(notice.date))
+                Text(person.name + " · " + stamp(notice.date))
                     .font(.caption).foregroundStyle(T.text2)
+            } else if let notice, status == .idle {
+                Text("上次公告 · " + OfficialReset.excerpt(notice.text) + " · " + person.name + " · " + stamp(notice.date))
+                    .font(.caption).foregroundStyle(T.text2)
+                    .lineLimit(2)
             }
-            if let reason = watch.failures[person.handle] {
-                let tail = watch.lastSuccess[person.handle].map { " · 上次成功 " + stamp($0) } ?? ""
-                Text(reason + tail)
-                    .font(.caption).foregroundStyle(T.amber)
+            if !copy.footnote.isEmpty {
+                Text(copy.footnote).font(.caption).foregroundStyle(failed && !shared ? T.amber : T.text2)
             }
         }
     }

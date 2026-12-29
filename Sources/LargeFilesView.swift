@@ -27,6 +27,7 @@ extension ContentView {
     var largeFilesArea: some View {
         let maxSize = max(filteredLargeFiles.first?.size ?? 1, 1)
         return VStack(spacing: 0) {
+            CleanupDiscoveryBanner(language: language) { sendToSmartClean(inv.largeFiles.filter(\.checked).map(\.url.path)) }
             largeFilesHeader
             Divider().overlay(T.border1)
             largeFilesSummaryCards
@@ -225,7 +226,7 @@ extension ContentView {
             Spacer()
             Button("取消勾选") { for i in inv.largeFiles.indices { inv.largeFiles[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { previewLargeFilesCleanup(inv.largeFiles.filter(\.checked)) }
+            Button(CleanupRoute.batchTitle) { sendToSmartClean(inv.largeFiles.filter(\.checked).map(\.url.path)) }
                 .buttonStyle(GhostButtonStyle(destructive: true))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

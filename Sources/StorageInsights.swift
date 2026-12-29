@@ -22,6 +22,18 @@ struct StorageRoot: Identifiable {
         }
         return roots.values.sorted { $0.bytes > $1.bytes }
     }
+
+    static func appDiskBreakdown(apps: [AppInfo], orphans: [OrphanItem]) -> (apps: Int64, appData: Int64, orphans: Int64) {
+        var items = apps.map { StorageRoot(path: $0.id, name: $0.name, bytes: $0.size, page: .apps) }
+        items += apps.flatMap { $0.leftovers.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .map) } }
+        items += orphans.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .orphans) }
+        let roots = group(items.filter { !$0.path.hasPrefix("/Volumes/") })
+        return (
+            roots.filter { $0.page == .apps }.reduce(Int64(0)) { $0 + $1.bytes },
+            roots.filter { $0.page == .map }.reduce(Int64(0)) { $0 + $1.bytes },
+            roots.filter { $0.page == .orphans }.reduce(Int64(0)) { $0 + $1.bytes }
+        )
+    }
 }
 
 extension ContentView {
@@ -48,18 +60,24 @@ extension ContentView {
             HStack {
                 Text("开发与 AI 资产").font(.title2.bold())
                 Spacer()
-                if inv.scanningModels || inv.scanningDevCaches || inv.scanningProjects || development.scanning {
+                if inv.scanningSpace { SpaceScanButtons(inv: inv) }
+                if (inv.scanningSpace && !inv.spacePaused) || development.scanning {
                     ProgressView().controlSize(.small)
                 }
                 Button("模型管理") { navigate(.models) }
                 Button("环境") { navigate(.environment) }
-                Button("项目瘦身") { navigate(.cleanup) }
+                Button("智能清理") { navigate(.smartClean) }
             }
             storageMetrics(roots)
+            storageSourceSummary
             Text("按已扫描的父目录归组，展开项已包含在父级内。共享块和跨卷资产可能影响估算，不能直接等同于可释放空间。")
                 .font(.callout).foregroundStyle(T.text2)
             if visible.isEmpty {
-                ContentUnavailableView("暂无匹配资产", systemImage: "folder", description: Text("刷新扫描或清空搜索条件"))
+                if assetsLoading {
+                    ProgressView("正在扫描开发目录与模型…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView("暂无匹配资产", systemImage: "folder", description: Text("刷新扫描或清空搜索条件"))
+                }
             } else {
                 List(visible) { root in
                     if root.children.isEmpty { storageAssetRow(root) }
@@ -70,10 +88,7 @@ extension ContentView {
                     }
                 }.listStyle(.inset)
             }
-        }.padding(T.Space.page).onAppear {
-            development.loadIfNeeded()
-            if inv.spaceCoverage.count < SpaceSource.allCases.count { inv.scanSpaceSources() }
-        }
+        }.padding(T.Space.page).task { await loadStorageOverview() }
     }
 
     private func storageAssetRow(_ item: StorageRoot) -> some View {
@@ -106,14 +121,52 @@ extension ContentView {
         }.padding(.vertical,5)
     }
 
+    @MainActor func loadStorageOverview() async {
+        await development.loadIfVisible()
+        guard !Task.isCancelled else { return }
+        if !inv.scanning && !inv.spaceCancelled { inv.loadMissingSpaceSources() }
+    }
+
+    private var assetsLoading: Bool {
+        inv.scanningSpace || development.scanning ||
+        (!inv.spaceCancelled && !inv.scanMeter.cancelled && inv.scanning && inv.spaceCoverage.count < SpaceSource.allCases.count)
+    }
+
+    private var assetsReady: Bool {
+        development.lastScan != nil && inv.spaceCoverage.count == SpaceSource.allCases.count
+    }
+
+    private var partialAssets: Bool {
+        !development.snapshot.coverage.unreadable.isEmpty ||
+        inv.spaceCoverage.values.contains { !$0.unreadable.isEmpty }
+    }
+
+    private func assetValue(_ bytes: Int64) -> String {
+        guard assetsReady else {
+            if inv.spacePaused { return "已暂停" }
+            if assetsLoading { return "扫描中…" }
+            return inv.spaceCancelled || inv.scanMeter.cancelled ? "已取消" : "待扫描"
+        }
+        if bytes > 0 { return humanSize(bytes) }
+        return partialAssets ? "部分未读取" : "未发现"
+    }
+
+    var storageSourceSummary: some View {
+        let dates = Array(inv.spaceScanDates.values) + [development.lastScan].compactMap { $0 }
+        let status = inv.spacePaused ? "已暂停" : assetsLoading ? (assetsReady ? "更新中" : "扫描中") :
+            inv.spaceCancelled ? "扫描已取消" : assetsReady ? "最近更新 " + (dates.max()?.formatted(date: .omitted, time: .standard) ?? "—") : "待扫描"
+        return Text(status + (partialAssets ? " · 部分目录未读取" : "") + " · 来源为开发环境、项目依赖、开发缓存和本地模型，按父目录归组")
+            .font(.caption).foregroundStyle(partialAssets ? T.amber : T.text2)
+    }
+
     func storageMetrics(_ roots: [StorageRoot]) -> some View {
         let ai = roots.filter { $0.page == .models || $0.page == .assets }.reduce(Int64(0)) { $0 + $1.bytes }
         let dev = roots.reduce(Int64(0)) { $0 + $1.bytes } - ai
-        return HStack(spacing: 10) {
-            storageMetric("已使用", humanSize(inv.disk.used), "internaldrive", T.blue, .folders)
-            storageMetric("AI 资产", ai > 0 ? humanSize(ai) : "暂无数据", "brain.head.profile", T.purple, .storageDev)
-            storageMetric("开发资产", dev > 0 ? humanSize(dev) : "暂无数据", "terminal", T.teal, .storageDev)
-            storageMetric("缓存候选", humanSize(cacheReview.reduce(0) { $0 + $1.bytes }), "archivebox", T.amber, .overview)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 164), spacing: T.Space.section)], spacing: T.Space.section) {
+            storageMetric("已使用", inv.disk.total > 0 ? humanSize(inv.disk.used) : "—", "internaldrive", T.blue, .folders)
+            storageMetric("AI 资产", assetValue(ai), "brain.head.profile", T.purple, .storageDev)
+            storageMetric("开发资产", assetValue(dev), "terminal", T.teal, .storageDev)
+            storageMetric("缓存候选", inv.apps.isEmpty && inv.scanning ? "扫描中…" : humanSize(cacheReview.reduce(0) { $0 + $1.bytes }), "archivebox", T.amber, .overview)
         }
     }
 
@@ -125,8 +178,13 @@ extension ContentView {
         } label: {
             SurfaceCard(padding: 12) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Label(title,systemImage:icon).foregroundStyle(color).font(.callout)
-                    Text(value).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    HStack {
+                        Label(title,systemImage:icon).font(T.Font.cardTitle)
+                            .foregroundStyle(T.text1, color)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right").font(T.Font.micro).foregroundStyle(T.text2)
+                    }
+                    Text(value).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                 }.frame(maxWidth:.infinity, alignment:.leading)
             }
         }.buttonStyle(.plain)
@@ -145,7 +203,7 @@ extension ContentView {
         ui.cleanupPreview = CleanupPreview(title: "核对缓存与日志 · 移到废纸篓", items: items) {
             let res = Trash.moveToTrash(items.map { ($0.url, $0.bytes) })
             showCleanupResult(res, title: "清理应用缓存")
-            inv.scan()
+            inv.refreshAfterCacheCleanup(res)
         }
     }
 

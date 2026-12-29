@@ -91,11 +91,11 @@ struct RunningGroup: Identifiable, Hashable {
 }
 
 struct RawGroup {
-    let name: String
-    let pcpuSum: Double
-    let rss: Int64
-    let procs: Int
-    let children: [ChildProcess]
+    var name: String
+    var pcpuSum: Double
+    var rss: Int64
+    var procs: Int
+    var children: [ChildProcess]
 }
 
 struct MemoryBreakdown {
@@ -156,10 +156,10 @@ final class SystemMonitor: ObservableObject {
     /// Non-essential heavy desktop apps that can be safely quit before starting ML training.
     var reclaimableForTraining: [RunningGroup] {
         let protectedKeywords = ["terminal", "iterm", "tabby", "warp", "kitty", "alacritty",
-                                 "xcode", "vscode", "code", "cursor", "antigravity", "applens",
+                                 "xcode", "vscode", "code", "cursor", "antigravity", "applens", "maclens",
                                  "finder", "activity monitor", "system settings"]
         return groups.filter { g in
-            guard g.rss >= 200 * 1024 * 1024 else { return false }
+            guard !g.individual, g.rss >= 200 * 1024 * 1024 else { return false }
             let low = g.name.lowercased()
             return !protectedKeywords.contains(where: { low.contains($0) })
         }
@@ -343,6 +343,7 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func scheduleTimer(interval: Double) {
+        if let timer, timer.isValid, timer.timeInterval == interval { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
             if !self.paused { self.tick() }
@@ -461,7 +462,7 @@ final class SystemMonitor: ObservableObject {
                 self.swapDeltaPerSec = swapRate ?? 0
                 self.lastSwapUsed = swap.sampled ? swap.used : nil
                 self.lastSampleUptime = sampledUptime
-                self.groups = out
+                self.groups = LiveProcessList.groups(appGroups: out, computeProcesses: computeProcs)
                     .filter { $0.cpu >= 0.4 || $0.rss >= 40 * 1024 * 1024 }
                     .sorted {
                         if $0.cpu != $1.cpu { return $0.cpu > $1.cpu }
@@ -700,7 +701,7 @@ final class SystemMonitor: ObservableObject {
     }
 
     /// Reads process argv via native KERN_PROCARGS2 sysctl (zero fork).
-    static func processCommandLine(pid: Int32) -> String? {
+    static func processArguments(pid: Int32) -> [String]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size, size <= 262_144 else {
@@ -726,7 +727,11 @@ final class SystemMonitor: ObservableObject {
             }
             idx += 1
         }
-        return args.isEmpty ? nil : args.joined(separator: " ")
+        return args.isEmpty ? nil : args
+    }
+
+    static func processCommandLine(pid: Int32) -> String? {
+        processArguments(pid: pid).map { $0.joined(separator: " ") }
     }
 
     private static func collectRaw() -> RawSample {
@@ -735,7 +740,7 @@ final class SystemMonitor: ObservableObject {
         var map: [String: RawGroup] = [:]
         var computeProcs: [ChildProcess] = []
         var processes: [ChildProcess] = []
-        let mlKeywords = ["python", "mlx", "torch", "ollama", "llama", "jupyter", "accelerate", "vllm", "ray", "conda", "uv"]
+        let mlKeywords = ["python", "mlx", "torch", "ollama", "llama", "jupyter", "accelerate", "vllm", "ray", "conda", "uv", "lerobot"]
 
         // Native zero-fork process enumeration via libproc (proc_listallpids + proc_pidinfo + proc_pidpath)
         let estimated = max(proc_listallpids(nil, 0), 256)
@@ -778,23 +783,24 @@ final class SystemMonitor: ObservableObject {
                 }
             }
             guard !comm.isEmpty else { continue }
-            let procName = URL(fileURLWithPath: comm).lastPathComponent
+            let executableName = (comm as NSString).lastPathComponent
+            let bundle = appBundlePath(comm)
+            let lowExec = executableName.lowercased()
+            let procName = bundle == nil && ProcessDisplay.isInterpreter(lowExec)
+                ? ProcessDisplay.name(executable: comm, arguments: processArguments(pid: pid))
+                : executableName
             let child = ChildProcess(pid: pid, name: procName, cpu: pcpu, rss: rssBytes, sampledAt: sampledAt)
             processes.append(child)
 
-            if let path = appBundlePath(comm) {
-                let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-                let prev = map[path]
-                var kids = prev?.children ?? []
-                kids.append(child)
-                map[path] = RawGroup(name: name,
-                                     pcpuSum: (prev?.pcpuSum ?? 0) + pcpu,
-                                     rss: (prev?.rss ?? 0) + rssBytes,
-                                     procs: (prev?.procs ?? 0) + 1,
-                                     children: kids)
+            if let path = bundle {
+                let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+                map[path, default: RawGroup(name: name, pcpuSum: 0, rss: 0, procs: 0, children: [])].children.append(child)
+                map[path]?.pcpuSum += pcpu
+                map[path]?.rss += rssBytes
+                map[path]?.procs += 1
             } else {
-                let low = procName.lowercased()
-                let isML = mlKeywords.contains(where: { low.contains($0) })
+                let lowName = procName.lowercased()
+                let isML = mlKeywords.contains(where: { lowExec.contains($0) || lowName.contains($0) })
                 if (isML && (rssBytes >= 30 * 1024 * 1024 || pcpu >= 1.0))
                     || pcpu >= 25.0
                     || rssBytes >= 400 * 1024 * 1024 {

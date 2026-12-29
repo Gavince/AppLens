@@ -40,6 +40,10 @@ import Foundation
         precondition(added.count == 3)
         precondition(added.reduce(0) { $0 + $1.counts.total } == 89)
         precondition(Set(added.map(\.model)) == ["base","model-x","model-y"])
+        let spanning = #"{"type":"session_meta","payload":{"id":"spanning","padding":""# + String(repeating: "a", count: 540000) + #""}}"#
+        try write(".codex/sessions/boundary.jsonl", "\n" + spanning + "\n" + event(42))
+        let boundary = reader.scan(home: root).events.filter { $0.session == "spanning" }
+        precondition(boundary.count == 1 && boundary[0].counts.total == 52)
         print("Token ledger fixtures passed")
         if CommandLine.arguments.contains("--local-summary") {
             let local = reader.scan()

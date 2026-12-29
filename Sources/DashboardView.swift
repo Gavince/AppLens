@@ -4,7 +4,7 @@ import AppKit
 extension ContentView {
     var dashboardArea: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 dashboardHeader
 
                 if !inv.fullDiskAccess && !ui.fdaBannerDismissed {
@@ -13,10 +13,7 @@ extension ContentView {
 
                 diskStorageCard
                 storageMetrics(storageRoots)
-                if let last = inv.spaceHistory.last {
-                    Text("开发目录最近采样 " + last.date.formatted(date: .abbreviated, time: .shortened) + " · 资产按扫描范围估算，与磁盘分类可能重叠。")
-                        .font(.caption).foregroundStyle(T.text2)
-                }
+                storageSourceSummary
                 storageDiagnosis
                 reclaimableSection
                 if !inv.devCaches.isEmpty {
@@ -24,10 +21,11 @@ extension ContentView {
                 }
                 insightsGrid
             }
-            .padding(22)
+            .padding(T.Space.page)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(T.bgBase)
+        .background(T.canvas)
+        .task { await loadStorageOverview() }
     }
 
     private var dashboardHeader: some View {
@@ -36,11 +34,12 @@ extension ContentView {
                 Text("空间概览")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(T.text1)
-                Text(inv.scanning
-                     ? "正在扫描 Mac 上的应用与缓存（\(inv.scannedApps)/\(max(inv.totalApps, 1))）…"
-                     : "已扫描 \(inv.apps.count) 个应用")
-                    .font(T.Font.bodyMedium)
-                    .foregroundStyle(T.text2)
+                HStack(spacing: 6) {
+                    DashboardScanSummary(meter: inv.scanMeter, scanning: inv.scanning, appCount: inv.apps.count)
+                    if !inv.scanning, let date = inv.appScanDate {
+                        Text("· " + date.formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(T.text2)
+                    }
+                }
             }
             Spacer()
             if inv.totalReclaimedBytes > 0 || !inv.cleanupRecords.isEmpty {
@@ -66,15 +65,7 @@ extension ContentView {
                 .help("查看最近清理记录")
             }
             if inv.scanning {
-                HStack(spacing: 8) {
-                    ProgressView(value: inv.progress)
-                        .progressViewStyle(.linear)
-                        .frame(width: 110)
-                    Text("\(Int(inv.progress * 100))%")
-                        .font(T.Font.caption.weight(.medium)).monospacedDigit()
-                        .foregroundStyle(T.text3)
-                        .contentTransition(.numericText())
-                }
+                DashboardScanProgress(meter: inv.scanMeter)
             }
         }
     }
@@ -83,13 +74,10 @@ extension ContentView {
 
     private var diskStorageCard: some View {
         let disk = inv.disk
-        var items = inv.apps.map { StorageRoot(path: $0.id, name: $0.name, bytes: $0.size, page: .apps) }
-        items += inv.apps.flatMap { $0.leftovers.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .map) } }
-        items += inv.orphans.map { StorageRoot(path: $0.url.path, name: "", bytes: $0.size, page: .orphans) }
-        let roots = StorageRoot.group(items.filter { !$0.path.hasPrefix("/Volumes/") })
-        let appsBytes = roots.filter { $0.page == .apps }.reduce(Int64(0)) { $0 + $1.bytes }
-        let appDataBytes = roots.filter { $0.page == .map }.reduce(Int64(0)) { $0 + $1.bytes }
-        let orphanBytes = roots.filter { $0.page == .orphans }.reduce(Int64(0)) { $0 + $1.bytes }
+        let breakdown = inv.diskBreakdown
+        let appsBytes = breakdown.apps
+        let appDataBytes = breakdown.appData
+        let orphanBytes = breakdown.orphans
         let otherUsed = max(0, disk.used - appsBytes - appDataBytes - orphanBytes)
         let segments: [StorageSegment] = [
             StorageSegment(id: "apps", label: "已安装应用", bytes: appsBytes, color: T.blue),
@@ -113,20 +101,32 @@ extension ContentView {
                     }
                     Spacer()
                     HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        Text("可用 \(humanSize(disk.available))")
+                        Text(disk.total > 0 ? "系统可用 \(humanSize(disk.available))" : "容量暂不可用")
                             .font(.system(size: 20, weight: .bold))
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .foregroundStyle(healthColor)
                         Text("/ 共 \(humanSize(disk.total))")
                             .font(T.Font.bodyMedium)
-                            .foregroundStyle(T.text3)
+                            .foregroundStyle(T.text2)
                     }
                 }
 
-                if appsBytes + appDataBytes + orphanBytes <= disk.used {
+                if let free = disk.free {
+                    Text("当前空闲 " + humanSize(free) + " · 系统可用空间可能包含可回收空间")
+                        .font(.caption).foregroundStyle(T.text2)
+                }
+                let issues = Inventory.readIssues(inv.apps)
+                if inv.appScanDate != nil && issues.denied + issues.other > 0 {
+                    let reasons = [issues.denied > 0 ? "权限受限 \(issues.denied) 项" : nil,
+                                   issues.other > 0 ? "其他读取错误 \(issues.other) 项" : nil]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    Label("应用扫描 · " + reasons + " · 按路径去重，占用可能偏低", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(T.amber)
+                }
+                if disk.total > 0 && appsBytes + appDataBytes + orphanBytes <= disk.used {
                     SegmentedStorageBar(total: disk.total, segments: segments) { showSpaceCategory($0.id) }
-                } else {
+                } else if disk.total > 0 {
                     Text("分类估算超过已用空间，可能包含共享块或不同时间的扫描结果。").foregroundStyle(T.amber)
                 }
 
@@ -144,7 +144,7 @@ extension ContentView {
                         }
                     }
                 }
-                Text("其他与未分类为已用空间扣除上述估算后的余量，可能包含个人文件、系统和开发资产。").font(.caption).foregroundStyle(T.text2)
+                Text("其他与未分类包含未单列的系统、个人文件及开发资产，按已用空间扣除上方估算值计算。").font(.caption).foregroundStyle(T.text2)
             }
         }
     }
@@ -218,8 +218,10 @@ extension ContentView {
         let orphanBytes = inv.orphans.reduce(0) { $0 + $1.size }
         return VStack(alignment: .leading, spacing: 10) {
             Text("清理候选").font(.headline)
-            Text("以下为扫描占用。移入废纸篓后仍占用空间，实际释放量取决于共享文件和清空结果。")
+            Text("以下为扫描占用。" + ProductLimits.trashNotFreed)
                 .font(.callout).foregroundStyle(T.text2)
+            Button("打开智能清理") { navigate(.smartClean) }
+                .buttonStyle(GhostButtonStyle())
             HStack(spacing: 12) {
                 reclaimCard(
                     icon: "sparkles",
@@ -256,12 +258,12 @@ extension ContentView {
                     title: "疑似卸载残留",
                     value: inv.orphans.isEmpty ? (inv.scanningOrphans ? "扫描中…" : "点击扫描") : "\(inv.orphans.count) 项 · \(humanSize(orphanBytes))",
                     subtitle: "需要确认 · 可能仍包含配置和个人数据",
-                    actionTitle: inv.orphans.isEmpty ? "扫描残留" : "去清理残留",
+                    actionTitle: inv.orphans.isEmpty ? "扫描残留" : "送到智能清理",
                     actionEnabled: !inv.scanningOrphans,
                     primary: false
                 ) {
-                    ui.viewMode = .orphans
-                    if inv.orphans.isEmpty { inv.scanOrphans() }
+                    if inv.orphans.isEmpty { inv.scanOrphans(); navigate(.orphans) }
+                    else { sendToSmartClean(inv.orphans.map(\.url.path)) }
                 }
             }
         }
@@ -329,8 +331,10 @@ extension ContentView {
                     }
                     Text("共 \(humanSize(inv.devCaches.reduce(0) { $0 + $1.size }))")
                         .font(T.Font.caption.weight(.medium))
-                        .foregroundStyle(T.text3)
+                        .foregroundStyle(T.text2)
                     Spacer()
+                    Button("送到智能清理") { sendToSmartClean(inv.devCaches.filter(\.safeToTrash).map(\.url.path)) }
+                        .buttonStyle(GhostButtonStyle())
                     Button { inv.scanDevCaches() } label: {
                         Image(systemName: "arrow.clockwise").font(T.Font.caption)
                     }
@@ -373,8 +377,8 @@ extension ContentView {
                             .buttonStyle(GhostButtonStyle())
 
                             if item.safeToTrash {
-                                Button("清理") {
-                                    previewDevCacheCleanup(item)
+                                Button("送到智能清理") {
+                                    sendToSmartClean([item.url.path])
                                 }
                                 .buttonStyle(GhostButtonStyle(destructive: true))
                             }
@@ -409,7 +413,7 @@ extension ContentView {
 
                     if inv.apps.isEmpty {
                         Text(inv.scanning ? "正在扫描应用…" : "暂无应用数据")
-                            .font(T.Font.bodyMedium).foregroundStyle(T.text3)
+                            .font(T.Font.bodyMedium).foregroundStyle(T.text2)
                             .padding(.vertical, 20)
                     } else {
                         let maxSz = max(inv.apps.first?.size ?? 1, 1)
@@ -540,11 +544,53 @@ extension ContentView {
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
                     .font(T.Font.micro.weight(.semibold))
-                    .foregroundStyle(T.text3)
+                    .foregroundStyle(T.text2)
             }
             .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct DashboardScanSummary: View {
+    @ObservedObject var meter: ScanMeter
+    let scanning: Bool
+    let appCount: Int
+
+    var body: some View {
+        Text(summary)
+            .font(T.Font.bodyMedium)
+            .foregroundStyle(T.text2)
+    }
+
+    private var summary: String {
+        if meter.cancelled { return scanning ? "正在取消…" : "已取消 · 保留上次结果" }
+        if meter.paused { return "应用扫描已暂停" }
+        if !scanning { return "已扫描 \(appCount) 个应用" }
+        if meter.progress >= 1 { return "正在整理扫描结果…" }
+        if meter.progress >= 0.45 { return "正在匹配应用数据、缓存与残留…" }
+        if meter.totalApps == 0 { return "正在查找应用…" }
+        return "正在扫描应用 · 已检查 \(meter.scannedApps) 个"
+    }
+}
+
+private struct DashboardScanProgress: View {
+    @ObservedObject var meter: ScanMeter
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView(value: meter.progress)
+                .progressViewStyle(.linear)
+                .frame(width: 86)
+            Text("总进度 \(Int(meter.progress * 100))%")
+                .font(T.Font.caption.weight(.medium)).monospacedDigit()
+                .foregroundStyle(T.text2)
+                .contentTransition(.numericText())
+            Button(meter.paused ? "继续" : "暂停") { meter.togglePause() }
+                .disabled(meter.cancelled)
+            Button("取消") { meter.cancel() }
+                .disabled(meter.cancelled)
+        }.controlSize(.small)
     }
 }

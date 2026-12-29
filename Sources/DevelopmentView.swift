@@ -9,9 +9,16 @@ final class DevelopmentStore: ObservableObject {
     @Published private(set) var scanning = false
     @Published private(set) var extra = UserDefaults.standard.stringArray(forKey: "developmentRoots") ?? []
     private var pending = false
-    private var lastScan: Date?
+    private(set) var lastScan: Date?
 
-    func loadIfNeeded() {
+    // SwiftUI cancels the task when a transient page leaves the hierarchy.
+    @MainActor func loadIfVisible() async {
+        do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+        guard !Task.isCancelled else { return }
+        loadIfNeeded()
+    }
+
+    private func loadIfNeeded() {
         guard !scanning, lastScan.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
         refresh()
     }
@@ -93,6 +100,9 @@ extension ContentView {
                             Text(item.source).font(.caption).foregroundStyle(T.text2)
                             if !item.version.isEmpty { Text(item.version).font(.caption).lineLimit(1) }
                             if !item.pids.isEmpty { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(T.green).help("扫描时匹配到进程") }
+                            if let hint = IdleEnvironment.hint(idle: idleEnvironment(item)) {
+                                Text(hint).font(.caption).foregroundStyle(T.amber)
+                            }
                         }
                         Text(item.url.path).font(.caption).foregroundStyle(T.text2).lineLimit(1).truncationMode(.middle)
                         if !item.frameworks.isEmpty {
@@ -117,7 +127,7 @@ extension ContentView {
             }
         }
         .onChange(of: development.kind) { development.selection = nil }
-        .onAppear { development.loadIfNeeded() }
+        .task { await development.loadIfVisible() }
     }
 
     private var developmentScope: some View {
@@ -144,6 +154,11 @@ extension ContentView {
                 }
             }
         }.padding(16).frame(width: 430)
+    }
+
+    private func idleEnvironment(_ item: DevEntry) -> Bool {
+        let modified = (try? item.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        return IdleEnvironment.isIdle(pids: item.pids, modified: modified, now: Date(), days: 30)
     }
 
     private func copyDev(_ value: String) {
@@ -174,6 +189,8 @@ extension ContentView {
                 }
                 if !item.pids.isEmpty {
                     Text("扫描时匹配到 PID " + item.pids.map { String($0) }.joined(separator: "、")).foregroundStyle(T.green)
+                } else if let hint = IdleEnvironment.hint(idle: idleEnvironment(item)) {
+                    Text(hint).foregroundStyle(T.amber)
                 } else {
                     Text(development.snapshot.processInfoAvailable ? "未匹配到进程路径。相对路径、软链接或脚本可能无法识别。清理前请先确认任务已停止。" : "无法读取进程路径。")
                         .foregroundStyle(T.text2)

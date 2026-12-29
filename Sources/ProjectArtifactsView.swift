@@ -30,6 +30,7 @@ extension ContentView {
     var projectArtifactsArea: some View {
         let maxSize = max(filteredProjectArtifacts.first?.size ?? 1, 1)
         return VStack(spacing: 0) {
+            CleanupDiscoveryBanner(language: language) { sendToSmartClean(inv.projectArtifacts.filter(\.checked).map(\.artifactURL.path)) }
             projectsTopBar
             Divider().overlay(T.border1)
             projectsSummaryCards
@@ -268,7 +269,7 @@ extension ContentView {
             Spacer()
             Button("取消勾选") { for i in inv.projectArtifacts.indices { inv.projectArtifacts[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { previewProjectsCleanup(inv.projectArtifacts.filter(\.checked)) }
+            Button(CleanupRoute.batchTitle) { sendToSmartClean(inv.projectArtifacts.filter(\.checked).map(\.artifactURL.path)) }
                 .buttonStyle(GhostButtonStyle(destructive: true))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

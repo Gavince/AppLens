@@ -3,6 +3,10 @@ import Foundation
 @main
 struct StorageExplorerTests {
     static func main() throws {
+        let disk = DiskSpace.capacity(total: 100, free: 10, important: 30)
+        precondition(disk.free == 10 && disk.available == 30 && disk.used == 70)
+        precondition(DiskSpace.capacity(total: 100, free: 10, important: 0).available == 10)
+        precondition(DiskSpace.capacity(total: 100, free: nil, important: nil).total == 0)
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = root.appendingPathComponent("model")
@@ -10,6 +14,10 @@ struct StorageExplorerTests {
         defer { try? fm.removeItem(at: root) }
         let a = folder.appendingPathComponent("demo-Q4.gguf")
         let b = folder.appendingPathComponent("demo-Q8.gguf")
+        let preview = CleanupPreview(title: "test", items: [folder, a, folder].map {
+            CleanupPreviewItem(url: $0, name: "", bytes: 50, reason: "", impact: "")
+        }, perform: {})
+        precondition(preview.occupiedBytes == 50)
         let copy = root.appendingPathComponent("copy")
         let hard = root.appendingPathComponent("hard")
         let link = root.appendingPathComponent("link")

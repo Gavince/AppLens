@@ -106,15 +106,12 @@ struct TokenLedger {
     }
     final class Reader {
         private var cache: [String:Cache] = [:]
-        private let precise = ISO8601DateFormatter()
-        private let plain = ISO8601DateFormatter()
-        private let decoder = JSONDecoder()
-        init() { precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
 
         func scan(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> TokenLedger {
             var result = TokenLedger()
             var merged: [String:TokenEvent] = [:]
             var next: [String:Cache] = [:]
+            var pending: [(url: URL, tool: String, size: Int, date: Date, wal: Bool)] = []
             let sources = UsageTool.allCases.flatMap { tool in tool.roots(home:home).map { (tool.rawValue,$0) } }
             for (tool,root) in sources {
                 let keys: Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]
@@ -137,24 +134,18 @@ struct TokenLedger {
                     let compressed = tool == UsageTool.harness.rawValue && file.lastPathComponent.hasSuffix(".jsonl.zstd")
                     let agy = tool == UsageTool.antigravity.rawValue
                     let grok = tool == UsageTool.grok.rawValue
-                    guard grok ? file.lastPathComponent == "usage.json" : (agy ? file.pathExtension == "db" : (compressed || file.pathExtension == "jsonl")) else { continue }
+                    guard grok ? (file.lastPathComponent == "usage.json" || file.lastPathComponent == "daemon.log") : (agy ? file.pathExtension == "db" : (compressed || file.pathExtension == "jsonl")) else { continue }
                     if compressed && HarnessRecord.zstd == nil { result.missingZstd = true; continue }
                     do {
                         let v = try file.resourceValues(forKeys: keys)
                         guard v.isRegularFile == true, v.isSymbolicLink != true,
                               let size = v.fileSize, let date = v.contentModificationDate else { continue }
-                        let data: FileData
                         let wal = agy && FileManager.default.fileExists(atPath:file.path + "-wal")
-                        if !wal, let hit = cache[file.path], hit.size == size && hit.date == date { data = hit.data }
-                        else { data = try parse(file, tool: tool) }
-                        if !wal { next[file.path] = Cache(size:size, date:date, data:data) }
-                        result.files[tool, default:0] += 1
-                        result.skipped += data.skipped
-                        if data.skipped > 0 { result.skippedByTool[tool, default:0] += data.skipped }
-                        merged.merge(data.events) { a,b in a.counts.total >= b.counts.total ? a : b }
-                        if let (time, windows) = data.quota, time > (result.quotaDate ?? .distantPast) {
-                            result.windows = windows
-                            result.quotaDate = time
+                        if !wal, let hit = cache[file.path], hit.size == size && hit.date == date {
+                            next[file.path] = hit
+                            absorb(hit.data, tool: tool, into: &result, merged: &merged)
+                        } else {
+                            pending.append((file, tool, size, date, wal))
                         }
                     } catch {
                         result.errors += 1
@@ -166,10 +157,99 @@ struct TokenLedger {
                     result.errorsByTool[tool, default:0] += failures
                 }
             }
+            let grokLog = home.appendingPathComponent(".grok/agent-host-daemon/daemon.log")
+            do {
+                let values = try grokLog.resourceValues(forKeys: [.fileSizeKey,.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey])
+                if values.isRegularFile == true, values.isSymbolicLink != true,
+                   let size = values.fileSize, let date = values.contentModificationDate {
+                    if let hit = cache[grokLog.path], hit.size == size && hit.date == date {
+                        next[grokLog.path] = hit
+                        absorb(hit.data, tool: UsageTool.grok.rawValue, into: &result, merged: &merged)
+                    } else {
+                        pending.append((grokLog, UsageTool.grok.rawValue, size, date, false))
+                    }
+                }
+            } catch {
+                if ![NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains((error as NSError).code) {
+                    result.errors += 1
+                    result.errorsByTool[UsageTool.grok.rawValue, default:0] += 1
+                }
+            }
+            if !pending.isEmpty {
+                let parsed = parsePending(pending)
+                for item in parsed {
+                    switch item.outcome {
+                    case .success(let data):
+                        if !item.wal { next[item.url.path] = Cache(size: item.size, date: item.date, data: data) }
+                        absorb(data, tool: item.tool, into: &result, merged: &merged)
+                    case .failure:
+                        result.errors += 1
+                        result.errorsByTool[item.tool, default:0] += 1
+                    }
+                }
+            }
             cache = next
-            result.events = merged.values.sorted { $0.date < $1.date }
+            result.events = Self.dedupeGrok(Array(merged.values)).sorted { $0.date < $1.date }
             result.updated = Date()
             return result
+        }
+
+        private static func dedupeGrok(_ events: [TokenEvent]) -> [TokenEvent] {
+            let recorded = events.filter { $0.tool == UsageTool.grok.rawValue && !$0.session.hasPrefix("grok-desktop:") }
+            return events.filter { event in
+                guard event.tool == UsageTool.grok.rawValue, event.session.hasPrefix("grok-desktop:") else { return true }
+                return !recorded.contains { other in
+                    other.counts == event.counts && abs(other.date.timeIntervalSince(event.date)) < 1
+                }
+            }
+        }
+
+        private func absorb(_ data: FileData, tool: String, into result: inout TokenLedger, merged: inout [String:TokenEvent]) {
+            result.files[tool, default:0] += 1
+            result.skipped += data.skipped
+            if data.skipped > 0 { result.skippedByTool[tool, default:0] += data.skipped }
+            merged.merge(data.events) { a,b in a.counts.total >= b.counts.total ? a : b }
+            if let (time, windows) = data.quota, time > (result.quotaDate ?? .distantPast) {
+                result.windows = windows
+                result.quotaDate = time
+            }
+        }
+
+        private struct ParsedFile {
+            let url: URL
+            let tool: String
+            let size: Int
+            let date: Date
+            let wal: Bool
+            let outcome: Result<FileData, Error>
+        }
+
+        private func parsePending(_ pending: [(url: URL, tool: String, size: Int, date: Date, wal: Bool)]) -> [ParsedFile] {
+            let lock = NSLock()
+            var output = Array<ParsedFile?>(repeating: nil, count: pending.count)
+            // A cold ledger can contain thousands of files. Bound simultaneous
+            // decoders and drain temporary Foundation objects after each file.
+            var nextIndex = 0
+            DispatchQueue.concurrentPerform(iterations: min(2, pending.count)) { _ in
+                while true {
+                    lock.lock()
+                    guard nextIndex < pending.count else { lock.unlock(); break }
+                    let index = nextIndex
+                    nextIndex += 1
+                    lock.unlock()
+                    autoreleasepool {
+                        let item = pending[index]
+                        let outcome: Result<FileData, Error>
+                        do { outcome = .success(try parse(item.url, tool: item.tool)) }
+                        catch { outcome = .failure(error) }
+                        let parsed = ParsedFile(url: item.url, tool: item.tool, size: item.size, date: item.date, wal: item.wal, outcome: outcome)
+                        lock.lock()
+                        output[index] = parsed
+                        lock.unlock()
+                    }
+                }
+            }
+            return output.compactMap { $0 }
         }
 
         private func parse(_ url: URL, tool: String) throws -> FileData {
@@ -178,9 +258,13 @@ struct TokenLedger {
                 return FileData(events:result.events,skipped:result.skipped)
             }
             if tool == UsageTool.grok.rawValue {
-                let result = try GrokUsage.read(url)
+                let result = url.lastPathComponent == "daemon.log" ? try GrokUsage.readDaemonLog(url) : try GrokUsage.read(url)
                 return FileData(events:result.events,skipped:result.skipped)
             }
+            let precise = ISO8601DateFormatter()
+            precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let plain = ISO8601DateFormatter()
+            let decoder = JSONDecoder()
             let harness = tool == UsageTool.harness.rawValue
             let file:FileHandle
             var process:Process?
@@ -295,17 +379,30 @@ struct TokenLedger {
             var buffer = Data()
             var oversized = false
             while let chunk = try file.read(upToCount: 262144), !chunk.isEmpty {
-                var start = chunk.startIndex
-                while start < chunk.endIndex {
-                    let end = chunk[start...].firstIndex(of: 10) ?? chunk.endIndex
-                    if buffer.count + end - start > 16777216 { oversized = true }
-                    if !oversized { buffer.append(chunk[start..<end]) }
-                    if end < chunk.endIndex {
-                        if oversized { output.skipped += 1 } else { consume(buffer) }
-                        buffer.removeAll(keepingCapacity: true)
-                        oversized = false
+                chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    guard let base = bytes.baseAddress else { return }
+                    var start = 0
+                    while start < bytes.count {
+                        let newline = memchr(base.advanced(by: start), 10, bytes.count - start)
+                        let end = newline.map { base.distance(to: UnsafeRawPointer($0)) } ?? bytes.count
+                        let line = chunk[(chunk.startIndex + start)..<(chunk.startIndex + end)]
+                        if buffer.count + line.count > 16_777_216 { oversized = true }
+                        if !oversized {
+                            // Only assemble records that span multiple reads.
+                            if buffer.isEmpty && newline != nil {
+                                consume(line)
+                            } else {
+                                buffer.append(line)
+                                if newline != nil { consume(buffer) }
+                            }
+                        }
+                        if newline != nil {
+                            if oversized { output.skipped += 1 }
+                            if !buffer.isEmpty { buffer.removeAll(keepingCapacity: true) }
+                            oversized = false
+                        }
+                        start = end + 1
                     }
-                    start = end + 1
                 }
             }
             if let process {
@@ -316,7 +413,7 @@ struct TokenLedger {
                     return output
                 }
             }
-            if !oversized && !buffer.isEmpty { consume(buffer) }
+            if oversized { output.skipped += 1 } else if !buffer.isEmpty { consume(buffer) }
             return output
         }
     }

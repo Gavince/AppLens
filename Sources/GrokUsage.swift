@@ -139,4 +139,50 @@ enum GrokUsage {
 
         return (events, skipped)
     }
+
+    static func readDaemonLog(_ url: URL) throws -> (events: [String: TokenEvent], skipped: Int) {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+        var events = [String: TokenEvent]()
+        var skipped = 0
+        let marker = "Setting token details for client token ring"
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
+            guard line.contains(marker) else { continue }
+            guard let stampEnd = line.firstIndex(of: " "),
+                  let date = parseDate(String(line[..<stampEnd])),
+                  let input = intField("inputTokens", in: line),
+                  let output = intField("outputTokens", in: line),
+                  let counts = makeCounts(input: input, output: output,
+                                          read: intField("cacheReadTokens", in: line) ?? 0,
+                                          write: intField("cacheWriteTokens", in: line) ?? 0) else {
+                skipped += 1
+                continue
+            }
+            let model = quotedField("modelName", in: line) ?? "未知模型"
+            let stamp = String(line[..<stampEnd])
+            events["g:desktop:\(stamp):\(input):\(output):\(counts.read):\(counts.write):\(model)"] = TokenEvent(
+                date: date,
+                tool: UsageTool.grok.rawValue,
+                session: "grok-desktop:daemon",
+                cwd: "",
+                model: model,
+                counts: counts
+            )
+        }
+        return (events, skipped)
+    }
+
+    private static func intField(_ name: String, in line: Substring) -> Int? {
+        guard let range = line.range(of: name + ": ") else { return nil }
+        let digits = line[range.upperBound...].prefix { $0.isNumber }
+        return digits.isEmpty ? nil : Int(digits)
+    }
+
+    private static func quotedField(_ name: String, in line: Substring) -> String? {
+        guard let range = line.range(of: name + ": \"") else { return nil }
+        let rest = line[range.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let value = String(rest[..<end])
+        return value.isEmpty ? nil : value
+    }
 }

@@ -41,6 +41,7 @@ extension VendorAccount.Report {
 }
 
 private final class LinkForm:ObservableObject {
+    @Published var showCoverage = false
     @Published var localID = "Codex"
     @Published var apiID: String?
     @Published var labels: [AccountIdentity:String] = [:]
@@ -132,6 +133,17 @@ struct AccountManagement:View {
                 }
             }
             if form.section == 0 {
+                HStack {
+                    Button(AppLanguage.current.text("accounts.connectAll")) { LocalAccountConnect.connectAll() }
+                        .buttonStyle(PrimaryButtonStyle())
+                    Text("读取本机已登录的 Codex、Claude、Grok、Antigravity 和 Harness。")
+                        .font(.caption).foregroundStyle(T.text2)
+                    Spacer()
+                    Button("用量覆盖") { form.showCoverage = true }
+                        .popover(isPresented: $form.showCoverage) {
+                            UsageCoverageCard(store: store).frame(width: 460).padding()
+                        }
+                }
                 AccountBrowser(choices:localChoices,selection:$form.localID) {
                     VStack(alignment:.leading,spacing:0) {
                         localPanel(.codex) { CodexQuotaView(managing:true) }

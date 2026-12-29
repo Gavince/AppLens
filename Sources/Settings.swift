@@ -31,6 +31,9 @@ struct SettingsView: View {
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
     @AppStorage("menuIndicator") private var indicator = ""
     @AppStorage("showMenuBarStats") private var showMenuBarStats = false
+    @AppStorage("appLanguage") private var appLanguage = AppLanguage.zh.rawValue
+    @AppStorage("overviewPrivacyDefault") private var privacyDefault = false
+    @ObservedObject private var sync = AccountSync.shared
 
     @StateObject private var counts = IgnoreCounts()
     @ObservedObject private var updater = AppUpdater.shared
@@ -42,7 +45,7 @@ struct SettingsView: View {
             scanTab
                 .tabItem { Label("扫描与清理", systemImage: "internaldrive") }
         }
-        .frame(width: 500, height: 500)
+        .frame(width: 520, height: 560)
         .appAppearance()
         .onAppear {
             counts.refresh()
@@ -53,7 +56,7 @@ struct SettingsView: View {
         Form {
             Section("界面外观") {
                 Toggle("毛玻璃效果",isOn:$glassEnabled)
-                    .help("为卡片与导航区域添加半透明材质。开启系统的降低透明度或增强对比度时自动使用实色。")
+                    .help("为导航区域添加半透明材质，数据卡片保持实色。开启系统的降低透明度或增强对比度时自动使用实色。")
                 Picker("外观模式", selection: $appearanceMode) {
                     ForEach(AppAppearanceMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
@@ -137,6 +140,22 @@ struct SettingsView: View {
                 }
             }
 
+            Section((AppLanguage(rawValue: appLanguage) ?? .zh).text("settings.privacy")) {
+                Picker((AppLanguage(rawValue: appLanguage) ?? .zh).text("settings.language"), selection: $appLanguage) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(language.title).tag(language.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Toggle("默认开启 Token 隐私模式", isOn: $privacyDefault)
+                Toggle("账户低额提醒", isOn: $sync.alerts)
+                Toggle("自动同步已绑定账户", isOn: $sync.enabled)
+                Picker("账户同步间隔", selection: $sync.minutes) {
+                    ForEach([5,15,30,60], id: \.self) { Text("\($0) 分钟") }
+                }
+                .disabled(!sync.enabled)
+            }
+
             Section("通用与通知") {
                 Toggle("在菜单栏显示 MacLens（最小化后保留）", isOn: $showMenuBarExtra)
                 Picker("菜单栏显示",selection:Binding(get:{ indicator.isEmpty ? (showMenuBarStats ? "内存与 CPU" : "仅图标") : indicator },set:{ indicator = $0 })) {
@@ -152,6 +171,7 @@ struct SettingsView: View {
                 Toggle("单日 Token 用量突增提醒（达昨日同期 2 倍且 ≥ 1M）", isOn: $usageSpike)
             }
 
+            Section("统计与存储说明") { ProductLimitNotes() }
             Section("关于与更新") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

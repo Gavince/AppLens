@@ -48,12 +48,27 @@ import Foundation
         let varunGap = OfficialReset.medianGap(OfficialReset.events(varun))!
         precondition(tiboGap > 8 * 86400 && tiboGap < 10 * 86400)
         precondition(varunGap > 4 * 86400 && varunGap < 6 * 86400)
-        precondition(OfficialReset.spacing(for: tibo, now: later) == OfficialReset.quiet)
-        precondition(OfficialReset.spacing(for: varun, now: later) == OfficialReset.hot)
-        precondition(OfficialReset.due(groups: [tibo, varun], now: later, lastAttempt: .distantPast))
-        precondition(!OfficialReset.due(groups: [varun], now: later, lastAttempt: later.addingTimeInterval(-10 * 60)))
-        precondition(OfficialReset.due(groups: [varun], now: later, lastAttempt: later.addingTimeInterval(-50 * 60)))
-        precondition(OfficialReset.phrase(dates: varun, now: later).contains("已到检测窗口"))
+        let suite = "ResetScheduleTests." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        func claim(_ iso: String, manual: Bool = false) -> Bool {
+            OfficialReset.claimCheck(now: OfficialReset.time(iso), manual: manual,
+                                     defaults: prefs, calendar: local)
+        }
+        precondition(!claim("2026-12-11T23:59:59Z"))
+        precondition(claim("2026-12-12T00:00:00Z"))
+        precondition(!claim("2026-12-12T00:00:58Z"))
+        precondition(claim("2026-12-12T04:00:10Z"))
+        precondition(!claim("2026-12-12T05:30:00Z"))
+        precondition(claim("2026-12-12T05:30:00Z", manual: true))
+        precondition(claim("2026-12-12T09:00:59Z"))
+        precondition(!claim("2026-12-12T09:01:00Z"))
+        precondition(claim("2026-12-13T00:00:01Z"))
+        precondition(claim("2026-12-13T04:00:01Z", manual: true))
+        precondition(!claim("2026-12-13T04:00:02Z"))
+        precondition(!claim("2026-12-13T10:00:00Z"))
 
         let landsAt = OfficialReset.time("2026-12-11T21:00:18Z")
         let lands = OfficialReset.moment(text: "Reset lands by 8pm PST. Enjoy.", posted: landsAt)
@@ -93,6 +108,47 @@ import Foundation
         precondition(Forecast.status(tiboNotice,now:lands.at.addingTimeInterval(90000)) == .idle)
         precondition(Forecast.status(nil,now:landsAt) == .idle)
         precondition((try? OfficialReset.scan("full_text",handle:"thsottiaux",now:landsAt)) == nil)
+
+        let staleNow = OfficialReset.time("2026-12-25T00:13:00Z")
+        let landedNotice = OfficialReset.Notice(id:"2131602423676641488", handle:"thsottiaux",
+                                                text:"Reset landed.", date:OfficialReset.time("2026-12-12T04:09:55Z"))
+        let idleFailed = ResetWatchCopy.row(failed:true, reason:"x.com 暂时限流（HTTP 429），请稍后重试",
+                                            lastSuccess:OfficialReset.time("2026-12-18T00:49:44Z"),
+                                            notice:landedNotice, now:staleNow)
+        precondition(idleFailed.badge == "暂未更新")
+        precondition(idleFailed.headline == "暂无新的重置预告")
+        precondition(idleFailed.quote == nil)
+        precondition(idleFailed.footnote.contains("限流"))
+        precondition(idleFailed.footnote.contains("上次成功"))
+        let quietFailed = ResetWatchCopy.row(failed:true, reason:"x.com 暂时限流（HTTP 429），请稍后重试",
+                                             lastSuccess:OfficialReset.time("2026-12-18T00:49:44Z"),
+                                             notice:landedNotice, now:staleNow, includeReason:false)
+        precondition(!quietFailed.footnote.contains("限流"))
+        precondition(quietFailed.footnote.contains("上次成功"))
+        precondition(quietFailed.headline == "暂无新的重置预告")
+
+        let planNotice = OfficialReset.Notice(id:"2131494304573215049", handle:"thsottiaux",
+                                              text:"Reset lands by 8pm PST. Enjoy.", date:landsAt)
+        let liveFailed = ResetWatchCopy.row(failed:true, reason:"x.com 暂时限流（HTTP 429），请稍后重试",
+                                            lastSuccess:landsAt, notice:planNotice, now:landsAt)
+        precondition(liveFailed.headline.contains("预计"))
+        precondition(liveFailed.quote == "Reset lands by 8pm PST.")
+        precondition(liveFailed.footnote.contains("限流"))
+
+        let shared = ResetWatchCopy.sharedFailure([
+            "thsottiaux":"x.com 暂时限流（HTTP 429），请稍后重试",
+            "_mohansolo":"x.com 暂时限流（HTTP 429），请稍后重试"
+        ])
+        precondition(shared?.contains("限流") == true)
+        precondition(ResetWatchCopy.sharedFailure(["thsottiaux":"超时","_mohansolo":"限流"]) == nil)
+
+        let lastSuccess = OfficialReset.time("2026-12-18T00:49:44Z")
+        precondition(ResetWatchCopy.shouldCatchUp(now:staleNow, lastSuccess:lastSuccess, failed:true,
+                                                  lastAttempt:nil, cooldown:900))
+        precondition(!ResetWatchCopy.shouldCatchUp(now:staleNow, lastSuccess:staleNow.addingTimeInterval(-600),
+                                                   failed:false, lastAttempt:nil, cooldown:900))
+        precondition(!ResetWatchCopy.shouldCatchUp(now:staleNow, lastSuccess:lastSuccess, failed:true,
+                                                   lastAttempt:staleNow.addingTimeInterval(-60), cooldown:900))
         print("Official reset fixtures passed")
     }
 }

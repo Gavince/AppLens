@@ -343,6 +343,7 @@ struct Leftover: Identifiable, Hashable, Codable {
     let url: URL
     var size: Int64
     var restricted: Bool = false
+    var accessDenied: Bool? = nil
     var checked: Bool = true
     var name: String { url.lastPathComponent }
     var parent: String { url.deletingLastPathComponent().lastPathComponent }
@@ -371,6 +372,8 @@ struct AppInfo: Identifiable, Hashable, Codable {
     var downloadOrigin: String? = nil
     var brewInstallation: BrewCaskEvidence? = nil
     var possibleBrewInstall: Bool? = nil
+    var incompleteBundleScan: Bool? = nil
+    var bundleAccessDenied: Bool? = nil
 
     var leftoverSize: Int64 { leftovers.reduce(0) { $0 + $1.size } }
     var cacheLeftovers: [Leftover] { leftovers.filter { $0.isCache && !$0.restricted && $0.size > 0 } }
@@ -470,12 +473,21 @@ func bucket(for date: Date?) -> UsageBucket {
 // MARK: - Inventory
 
 final class Inventory: ObservableObject {
-    @Published var apps: [AppInfo] = []
+    private var cachedBreakdown: (apps: Int64, appData: Int64, orphans: Int64)?
+    var diskBreakdown: (apps: Int64, appData: Int64, orphans: Int64) {
+        if let cachedBreakdown { return cachedBreakdown }
+        let result = StorageRoot.appDiskBreakdown(apps: apps, orphans: orphans)
+        cachedBreakdown = result
+        return result
+    }
+    @Published var apps: [AppInfo] = [] { didSet { cachedBreakdown = nil } }
     @Published var scanning = false
-    @Published var status: String = "准备中"
-    @Published var progress: Double = 0
+    private(set) var appScanDate: Date?
+    private(set) var spaceScanDates: [SpaceSource: Date] = [:]
+    @Published private(set) var spaceCancelled = false
+    let scanMeter = ScanMeter()
     @Published var fullDiskAccess = true
-    @Published var orphans: [OrphanItem] = []
+    @Published var orphans: [OrphanItem] = [] { didSet { cachedBreakdown = nil } }
     @Published var scanningOrphans = false
     @Published var orphanStatus = ""
     @Published var launchItems: [LaunchItem] = []
@@ -486,13 +498,10 @@ final class Inventory: ObservableObject {
     private var softwareDiscoveryEnabled = false
     private var softwareRescanPending = false
     @Published var scanningLaunch = false
-    @Published var scannedApps = 0
-    @Published var totalApps = 0
-    @Published var leftoverDone = 0
-    @Published var elapsed: TimeInterval = 0
     @Published var ignoredOrphans: Set<String> = IgnoreStore.ignoredOrphans()
     @Published var ignoredSuggestions: Set<String> = IgnoreStore.ignoredSuggestions()
-    @Published var disk: DiskSpace = DiskSpace.current()
+    @Published var disk = DiskSpace(total: 0, available: 0)
+    private var initialProbePending = true
     @Published var devCaches: [DevCacheItem] = []
     @Published var scanningDevCaches = false
     @Published var cleanupRecords: [CleanupRecord] = CleanupHistoryStore.loadRecords()
@@ -515,15 +524,53 @@ final class Inventory: ObservableObject {
     @Published var sizeBaseline: SizeBaseline? = SizeBaselineStore.load()
     @Published private(set) var spaceHistory = SpaceHistoryStore.load()
     @Published private(set) var spaceCoverage: [SpaceSource: ScanCoverage] = [:]
+    @Published private(set) var spacePaused = false
+    private var spaceControl = ScanControl()
+    var scanningSpace: Bool { scanningProjects || scanningDevCaches || scanningModels }
+
+    func toggleSpacePause() {
+        guard scanningSpace else { return }
+        spacePaused.toggle()
+        spaceControl.setPaused(spacePaused)
+    }
+
+    func cancelSpaceScans() {
+        spaceCancelled = true
+        spaceControl.cancel()
+        // Invalidate queued callbacks before another scan starts.
+        spaceControl = ScanControl()
+        pendingProjectRefresh = false
+        spacePaused = false
+        scanningProjects = false
+        scanningModels = false
+        scanningDevCaches = false
+    }
+
+    private let bundleIndex = SpaceDirectoryIndex()
+    var inventoryNeedsRefresh: Bool {
+        appScanDate == nil || (!scanMeter.cancelled && bundleIndex.needsRefresh)
+    }
+    private let projectIndex = SpaceDirectoryIndex()
+    private let cacheIndex = SpaceDirectoryIndex()
+    private let modelIndex = SpaceDirectoryIndex()
     private let spaceScanQueue = DispatchQueue(label: "com.gavince.applens.space-scans", qos: .utility)
 
+    /// Navigation should neither rescan completed sources nor enqueue a project refresh.
+    func loadMissingSpaceSources() {
+        if !scanningDevCaches && (spaceCoverage[.caches] == nil || cacheIndex.needsRefresh) { scanDevCaches(force: false) }
+        if !scanningProjects && (spaceCoverage[.projects] == nil || projectIndex.needsRefresh) { scanProjectArtifacts(force: false) }
+        if !scanningModels && (spaceCoverage[.models] == nil || modelIndex.needsRefresh) { scanLocalModels(force: false) }
+    }
+
     func scanSpaceSources() {
+        spaceCancelled = false
         scanDevCaches()
         scanProjectArtifacts()
         scanLocalModels()
     }
 
     private func recordSpaceScan(_ source: SpaceSource, coverage: ScanCoverage, items: [SpaceScanItem]) {
+        spaceScanDates[source] = Date()
         spaceCoverage[source] = coverage
         guard !coverage.scanned.isEmpty || !coverage.missing.isEmpty else { return }
         let scan = SpaceScan(source: source, date: Date(), coverage: coverage, items: items)
@@ -649,7 +696,7 @@ final class Inventory: ObservableObject {
     // MARK: - Project Artifacts Scanner (node_modules / .venv / target / .build)
 
     func scanProjectArtifacts(customRoot: URL? = nil, useDefaultRoots: Bool = false,
-                              minBytes: Int64 = 10 * 1024 * 1024) {
+                              minBytes: Int64 = 10 * 1024 * 1024, force: Bool = true) {
         guard !scanningProjects else { pendingProjectRefresh = true; return }
         scanningProjects = true
         if useDefaultRoots { projectScanRoot = nil }
@@ -659,14 +706,18 @@ final class Inventory: ObservableObject {
             extra: UserDefaults.standard.stringArray(forKey: "developmentRoots") ?? [])
         let roots = requestedRoots.map(ScanCoverage.canonical)
         let hasCustomRoot = projectScanRoot != nil
+        let sizes = projectIndex
+        spaceCancelled = false
+        let control = spaceControl
         spaceScanQueue.async {
+            guard control.checkpoint() else { return }
             var candidates: [(URL, URL, ProjectArtifactKind, ProjectDirectoryIdentity)] = []
             var visited: [String:Int] = [:]
             var candidatesSeen = Set<String>()
             var coverage = ScanCoverage(roots)
 
             func walkProjectDir(_ dir: URL, depth: Int) {
-                guard depth <= 4, depth < visited[dir.path, default: Int.max] else { return }
+                guard control.checkpoint(), depth <= 4, depth < visited[dir.path, default: Int.max] else { return }
                 visited[dir.path] = depth
                 guard let kids = coverage.contents(dir, keys: [.isDirectoryKey, .isSymbolicLinkKey],
                                                    expected: hasCustomRoot || depth > 0) else { return }
@@ -693,16 +744,18 @@ final class Inventory: ObservableObject {
 
             let lock = NSLock()
             var found: [ProjectArtifactItem] = []
+            sizes.prepare(candidates.map { $0.1 }, force: force)
             var measured: [SpaceScanItem] = []
             var unreadable: Set<String> = []
             let group = DispatchGroup()
             let sem = DispatchSemaphore(value: 4)
 
             for (projURL, artURL, kind, identity) in candidates {
+                guard control.checkpoint() else { break }
                 sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    let scan = Inventory.measureDirectory(artURL)
+                    let scan = sizes.measure(artURL, control: control)
                     let sz = scan.bytes
                     let lastActive = Inventory.projectLastActiveDate(projURL)
                     sem.signal()
@@ -731,10 +784,13 @@ final class Inventory: ObservableObject {
             group.wait()
             found.sort { $0.size > $1.size }
             coverage.unreadable.formUnion(unreadable)
+            guard control.checkpoint() else { return }
             DispatchQueue.main.async {
+                guard self.spaceControl === control else { return }
                 self.projectArtifacts = found
                 self.recordSpaceScan(.projects, coverage: coverage, items: measured)
                 self.scanningProjects = false
+                if !self.scanningSpace && self.spacePaused { self.spacePaused = false; control.setPaused(false) }
                 if self.pendingProjectRefresh {
                     self.pendingProjectRefresh = false
                     self.scanProjectArtifacts()
@@ -784,7 +840,7 @@ final class Inventory: ObservableObject {
 
     // MARK: - Local AI Models & Datasets Hub Scanner
 
-    static func readOllamaModels(at root: URL) -> (items: [LocalModelItem], bytes: Int64, unreadable: Set<String>) {
+    static func readOllamaModels(at root: URL, control: ScanControl? = nil) -> (items: [LocalModelItem], bytes: Int64, unreadable: Set<String>) {
         let manifests = ScanCoverage.canonical(root.appendingPathComponent("manifests", isDirectory: true))
         let blobRoot = root.appendingPathComponent("blobs", isDirectory: true)
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
@@ -807,6 +863,7 @@ final class Inventory: ObservableObject {
         var incompleteIndex = false
 
         for case let url as URL in enumerator {
+            guard control?.checkpoint() != false else { return ([], 0, []) }
             let components = Array(url.pathComponents.dropFirst(manifests.pathComponents.count))
             guard components.count == 4 else { continue }
             guard let values = try? url.resourceValues(forKeys: keys) else {
@@ -919,7 +976,7 @@ final class Inventory: ObservableObject {
         scanLocalModels()
     }
 
-    func scanLocalModels() {
+    func scanLocalModels(force: Bool = true) {
         guard !scanningModels else { return }
         scanningModels = true
         let overrides = customModelRoots
@@ -930,16 +987,21 @@ final class Inventory: ObservableObject {
             return (library, library.roots(override: configured, environment: environment, home: home)
                 .map(ScanCoverage.canonical), configured != nil)
         }
+        let sizes = modelIndex
+        spaceCancelled = false
+        let control = spaceControl
         spaceScanQueue.async {
+            guard control.checkpoint() else { return }
             var rawItems: [LocalModelItem] = []
+            sizes.prepare(roots.flatMap { $0.1 }, force: force)
             var measured: [SpaceScanItem] = []
             var coverage = ScanCoverage(roots.flatMap { $0.1 })
             var ollamaBytes: Int64 = 0
             var seen = Set<String>()
 
             func addRepository(_ repo: URL, name: String, provider: AIModelProvider, minBytes: Int64) {
-                guard seen.insert(repo.path).inserted else { return }
-                let scan = Inventory.measureDirectory(repo)
+                guard control.checkpoint(), seen.insert(repo.path).inserted else { return }
+                let scan = sizes.measure(repo, control: control)
                 coverage.unreadable.formUnion(scan.unreadable)
                 measured.append(SpaceScanItem(path: repo.path, name: name, bytes: scan.bytes))
                 guard scan.bytes >= minBytes else { return }
@@ -950,13 +1012,14 @@ final class Inventory: ObservableObject {
 
             for (library, folders, custom) in roots {
                 for root in Set(folders) {
+                    guard control.checkpoint() else { return }
                     let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
                     guard let children = coverage.contents(root, keys: keys, options: [.skipsHiddenFiles],
                                                            expected: custom) else { continue }
                     switch library {
                     case .custom:
                         let excluded = roots.filter { $0.0 != .custom }.flatMap { $0.1 }
-                        for (dir,bytes) in ModelLibrary.weightFolders(root:root,excluding:excluded,coverage:&coverage) {
+                        for (dir,bytes) in ModelLibrary.weightFolders(root:root,excluding:excluded,coverage:&coverage,control:control) {
                             guard seen.insert(dir.path).inserted else { continue }
                             let name = dir == root ? dir.lastPathComponent : String(dir.path.dropFirst(root.path.count + 1))
                             let mod = try? dir.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
@@ -972,7 +1035,7 @@ final class Inventory: ObservableObject {
                                           provider: prefix == "models" ? .hfModel : .hfDataset, minBytes: 1024 * 1024)
                         }
                     case .ollama:
-                        let ollama = Inventory.readOllamaModels(at: root)
+                        let ollama = Inventory.readOllamaModels(at: root, control: control)
                         coverage.unreadable.formUnion(ollama.unreadable)
                         ollamaBytes += ollama.bytes
                         rawItems.append(contentsOf: ollama.items)
@@ -982,7 +1045,7 @@ final class Inventory: ObservableObject {
                             guard let repos = coverage.contents(publisher, keys: keys,
                                                                options: [.skipsHiddenFiles], expected: true) else { continue }
                             for repo in repos where ModelLibrary.isDirectory(repo) {
-                                guard ModelLibrary.containsWeights(at: repo, coverage: &coverage) else { continue }
+                                guard ModelLibrary.containsWeights(at: repo, coverage: &coverage, control: control) else { continue }
                                 addRepository(repo, name: "\(publisher.lastPathComponent)/\(repo.lastPathComponent)",
                                               provider: .lmStudio, minBytes: 5 * 1024 * 1024)
                             }
@@ -1014,11 +1077,14 @@ final class Inventory: ObservableObject {
             }
 
             rawItems.sort { $0.size > $1.size }
+            guard control.checkpoint() else { return }
             DispatchQueue.main.async {
+                guard self.spaceControl === control else { return }
                 self.ollamaModelBytes = ollamaBytes
                 self.localModels = rawItems
                 self.recordSpaceScan(.models, coverage: coverage, items: measured)
                 self.scanningModels = false
+                if !self.scanningSpace && self.spacePaused { self.spacePaused = false; control.setPaused(false) }
             }
         }
     }
@@ -1053,6 +1119,30 @@ final class Inventory: ObservableObject {
     var totalDevCacheSize: Int64 { devCaches.filter { $0.safeToTrash }.reduce(0) { $0 + $1.size } }
     var intelApps: [AppInfo] { apps.filter { $0.arch == .intel } }
 
+    func refreshAfterCacheCleanup(_ result: Trash.Result) {
+        guard result.ok > 0 else { return }
+        if scanning { softwareRescanPending = true; return }
+        guard result.entries.count == result.ok else { scan(); return }
+        let removed = Set(result.entries.map { $0.originalPath })
+        guard let updated = Self.afterRemovingCaches(removed, from: apps) else { scan(); return }
+        apps = updated
+        saveSnapshot(updated)
+    }
+
+    static func afterRemovingCaches(_ removed: Set<String>, from apps: [AppInfo]) -> [AppInfo]? {
+        var updated = apps
+        for index in updated.indices {
+            updated[index].leftovers.removeAll { item in
+                removed.contains(item.url.path) || removed.contains { item.url.path.hasPrefix($0 + "/") }
+            }
+            // A retained parent needs remeasurement, not a subtraction of potentially shared bytes.
+            if updated[index].leftovers.contains(where: { item in
+                removed.contains { $0.hasPrefix(item.url.path + "/") }
+            }) { return nil }
+        }
+        return updated
+    }
+
     @discardableResult
     func recordCleanup(title: String, result: Trash.Result) -> UUID? {
         guard result.ok > 0 else { return nil }
@@ -1082,7 +1172,7 @@ final class Inventory: ObservableObject {
         cleanupRecords = []
     }
 
-    func scanDevCaches() {
+    func scanDevCaches(force: Bool = true) {
         guard !scanningDevCaches else { return }
         scanningDevCaches = true
         let home = NSHomeDirectory()
@@ -1106,12 +1196,17 @@ final class Inventory: ObservableObject {
             ("Poetry 环境", home + "/Library/Caches/pypoetry/virtualenvs", "通过环境管理器处理。", false),
             ("Docker 虚拟磁盘", home + "/Library/Containers/com.docker.docker/Data/vms", "包含容器镜像与数据卷，建议在 Docker Desktop 内使用 prune 清理。", false)
         ]
+        let sizes = cacheIndex
+        spaceCancelled = false
+        let control = spaceControl
         spaceScanQueue.async {
+            guard control.checkpoint() else { return }
             let identified = targets.map {
                 ($0.0, URL(fileURLWithPath: $0.1).standardizedFileURL, $0.2, $0.3)
             }
             var coverage = ScanCoverage(identified.map { $0.1 })
             let existing = identified.filter { target in
+                guard control.checkpoint() else { return false }
                 if (try? target.1.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
                     coverage.unreadable.insert(target.1.path)
                     return false
@@ -1120,15 +1215,17 @@ final class Inventory: ObservableObject {
             }
             let lock = NSLock()
             var found: [DevCacheItem] = []
+            sizes.prepare(existing.map { $0.1 }, force: force)
             var measured: [SpaceScanItem] = []
             var unreadable: Set<String> = []
             let group = DispatchGroup()
             let sem = DispatchSemaphore(value: 4)
             for (name, url, note, safe) in existing {
+                guard control.checkpoint() else { break }
                 sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    let scan = Inventory.measureDirectory(url)
+                    let scan = sizes.measure(url, control: control)
                     let sz = scan.bytes
                     sem.signal()
                     lock.lock()
@@ -1144,15 +1241,17 @@ final class Inventory: ObservableObject {
             group.wait()
             found.sort { $0.size > $1.size }
             coverage.unreadable.formUnion(unreadable)
+            guard control.checkpoint() else { return }
             DispatchQueue.main.async {
+                guard self.spaceControl === control else { return }
                 self.devCaches = found
                 self.recordSpaceScan(.caches, coverage: coverage, items: measured)
                 self.scanningDevCaches = false
+                if !self.scanningSpace && self.spacePaused { self.spacePaused = false; control.setPaused(false) }
             }
         }
     }
 
-    private var ticker: Timer?
     static let libraryDirs = ["Application Support", "Caches", "Containers", "Group Containers",
                               "Preferences", "Saved Application State", "Application Scripts",
                               "HTTPStorages", "WebKit", "Logs"]
@@ -1165,12 +1264,33 @@ final class Inventory: ObservableObject {
 
     init() {
         loadSnapshot()
-        fullDiskAccess = Inventory.hasFullDiskAccess()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let capacity = DiskSpace.current()
+            let access = Inventory.hasFullDiskAccess()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.initialProbePending else { return }
+                self.disk = capacity
+                self.fullDiskAccess = access
+                self.initialProbePending = false
+            }
+        }
+    }
+
+    // A cached inventory is sufficient for the home summary. Storage and
+    // software pages request fresh measurements when opened.
+    func scheduleInitialInventory() {
+        snapshotQueue.async { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.apps.isEmpty, self.appScanDate == nil,
+                      !self.scanning, !self.scanMeter.cancelled else { return }
+                self.scan()
+            }
+        }
     }
 
     func loadSnapshot() {
         let url = Inventory.snapshotURL
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        snapshotQueue.async { [weak self] in
             guard let data = try? Data(contentsOf: url),
                   let cached = try? JSONDecoder().decode([AppInfo].self, from: data) else { return }
             let existing = cached
@@ -1180,14 +1300,16 @@ final class Inventory: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.apps.isEmpty else { return }
                 self.apps = existing
-                self.status = "已加载缓存"
+                self.scanMeter.noteCached()
             }
         }
     }
 
+    private let snapshotQueue = DispatchQueue(label: "MacLens.inventory.snapshots", qos: .utility)
+
     private func saveSnapshot(_ apps: [AppInfo]) {
         let url = Inventory.snapshotURL
-        DispatchQueue.global(qos: .utility).async {
+        snapshotQueue.async {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                      withIntermediateDirectories: true)
             if let data = try? JSONEncoder().encode(apps) {
@@ -1197,6 +1319,8 @@ final class Inventory: ObservableObject {
     }
 
     func recheckFullDiskAccess() {
+        initialProbePending = false
+        disk = DiskSpace.current()
         fullDiskAccess = Inventory.hasFullDiskAccess()
         if fullDiskAccess { scan() }
     }
@@ -1273,7 +1397,7 @@ final class Inventory: ObservableObject {
         if scanning {
             softwareRescanPending = true
         } else {
-            scan()
+            scan(incremental: true)
         }
     }
 
@@ -1301,19 +1425,13 @@ final class Inventory: ObservableObject {
         return paths
     }
 
-    func scan(includeSpaceSources: Bool = false) {
+    func scan(includeSpaceSources: Bool = false, incremental: Bool = false) {
         guard !scanning else { return }
+        initialProbePending = false
+        let bundles = bundleIndex
         scanning = true
-        progress = 0
-        scannedApps = 0
-        leftoverDone = 0
-        elapsed = 0
-        status = "定位 App…"
-        startTicker()
-
-        let fda = Inventory.hasFullDiskAccess()
-        fullDiskAccess = fda
-        disk = DiskSpace.current()
+        scanMeter.begin()
+        let control = scanMeter.control
 
         let expanded = softwareDiscoveryEnabled
         let extraRoots = softwareExtraRoots.map { URL(fileURLWithPath: $0) }
@@ -1321,31 +1439,46 @@ final class Inventory: ObservableObject {
         let roots = Inventory.roots() + extraRoots + (expanded ? [downloads] : [])
         let running = expanded ? NSWorkspace.shared.runningApplications.compactMap(\.bundleURL) : []
         DispatchQueue.global(qos: .userInitiated).async {
+            let fda = Inventory.hasFullDiskAccess()
+            let capacity = DiskSpace.current()
+            DispatchQueue.main.async {
+                if self.fullDiskAccess != fda { self.fullDiskAccess = fda }
+                self.disk = capacity
+            }
             let casks = Inventory.homebrewCaskIndex()
             let discovery = SoftwareRegistry.discover(roots: roots, requiredRoots: extraRoots, running: running)
             let paths = discovery.apps
+            // Watch installation roots for new apps too. Avoid monitoring all of Downloads.
+            let installationRoots = Inventory.roots().filter { FileManager.default.fileExists(atPath: $0.path) }
+            let outside = paths.filter { app in
+                !installationRoots.contains { app.path.hasPrefix($0.path + "/") }
+            }
+            bundles.prepare(installationRoots + outside, force: !incremental)
             let total = paths.count
             DispatchQueue.main.async {
-                self.totalApps = total
-                self.softwareCoverage = discovery.coverage
-                self.softwareDownloads = discovery.downloads
+                self.scanMeter.noteDiscovery(total: total)
             }
 
-            // Stage 1: Parallel app bundle scanning (6 workers) with throttled UI updates
+            // Stage 1: Parallel app bundle scanning. Progress stays on ScanMeter so
+            // the app list is published once, after sizes are known.
             let s1Lock = NSLock()
             var found: [AppInfo] = []
             found.reserveCapacity(total)
             var doneCount = 0
             var lastPush = Date.distantPast
             let s1Group = DispatchGroup()
-            let s1Sem = DispatchSemaphore(value: 6)
+            let s1Sem = DispatchSemaphore(value: 2)
 
             for url in paths {
+                guard control.checkpoint() else { break }
                 s1Sem.wait()
                 s1Group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     var info = Inventory.readBundle(url, caskIndex: casks)
-                    info.size = Inventory.directorySize(url)
+                    let bundleScan = bundles.measurement(url, control: control)
+                    info.size = bundleScan.bytes
+                    info.incompleteBundleScan = !bundleScan.unreadable.isEmpty
+                    info.bundleAccessDenied = bundleScan.denied
                     s1Sem.signal()
 
                     s1Lock.lock()
@@ -1353,21 +1486,14 @@ final class Inventory: ObservableObject {
                     doneCount += 1
                     let now = Date()
                     let shouldPush = doneCount == total || now.timeIntervalSince(lastPush) >= 0.32
-                    var snapshot: [AppInfo]? = nil
                     let curDone = doneCount
                     let name = info.name
-                    if shouldPush {
-                        lastPush = now
-                        snapshot = found.sorted { $0.size > $1.size }
-                    }
+                    if shouldPush { lastPush = now }
                     s1Lock.unlock()
 
-                    if let snap = snapshot {
+                    if shouldPush {
                         DispatchQueue.main.async {
-                            self.apps = snap
-                            self.scannedApps = curDone
-                            self.progress = total > 0 ? 0.45 * Double(curDone) / Double(total) : 0
-                            self.status = name
+                            self.scanMeter.noteApp(done: curDone, total: total, name: name)
                         }
                     }
                     s1Group.leave()
@@ -1377,22 +1503,21 @@ final class Inventory: ObservableObject {
 
             let sortedFound = found.sorted { $0.size > $1.size }
             DispatchQueue.main.async {
-                self.apps = sortedFound
-                self.scannedApps = total
-                self.progress = 0.45
+                self.scanMeter.noteAppsReady(total: total)
             }
 
-            // Stage 2: Parallel leftover matching (8 workers) with throttled UI updates
-            let index = Inventory.libraryIndex()
+            // Stage 2: Parallel leftover matching. Directory sizes are reused within the scan.
+            let index = control.checkpoint() ? Inventory.libraryIndex() : []
             let dataOwners = Inventory.dataOwnerPaths(in: sortedFound)
-            let sizes = NSCache<NSString, NSNumber>()
+            let sizes = DirectorySizeCache(control: control)
             let s2Lock = NSLock()
             var updatedApps = sortedFound
             var loDone = 0
             var lastS2Push = Date.distantPast
             let group = DispatchGroup()
-            let sem = DispatchSemaphore(value: 8)
+            let sem = DispatchSemaphore(value: 2)
             for (idx, app) in sortedFound.enumerated() {
+                guard control.checkpoint() else { break }
                 sem.wait()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
@@ -1406,60 +1531,51 @@ final class Inventory: ObservableObject {
                     loDone += 1
                     let now = Date()
                     let shouldPush = loDone == sortedFound.count || now.timeIntervalSince(lastS2Push) >= 0.32
-                    var snap: [AppInfo]? = nil
                     let curLo = loDone
-                    if shouldPush {
-                        lastS2Push = now
-                        snap = updatedApps
-                    }
+                    if shouldPush { lastS2Push = now }
                     s2Lock.unlock()
 
-                    if let s = snap {
+                    if shouldPush {
                         DispatchQueue.main.async {
-                            self.apps = s
-                            self.leftoverDone = curLo
-                            self.progress = 0.45 + 0.55 * Double(curLo) / Double(max(sortedFound.count, 1))
-                            self.status = app.name
+                            self.scanMeter.noteLeftovers(done: curLo, total: sortedFound.count, name: app.name)
                         }
                     }
                     group.leave()
                 }
             }
             group.notify(queue: .main) {
+                if self.scanMeter.cancelled {
+                    self.scanMeter.finishCancellation()
+                    self.scanning = false
+                    if self.softwareRescanPending {
+                        self.softwareRescanPending = false
+                        self.scan(incremental: true)
+                    }
+                    return
+                }
+                self.softwareCoverage = discovery.coverage
+                self.softwareDownloads = discovery.downloads
+                self.appScanDate = Date()
                 self.apps = updatedApps
                 self.scanning = false
-                self.progress = 1
-                self.status = "完成"
-                self.stopTicker()
+                self.scanMeter.finish(count: updatedApps.count)
                 self.saveSnapshot(self.apps)
                 if self.sizeBaseline == nil && !self.apps.isEmpty {
                     self.resetSizeBaseline()
                 }
                 // Stagger secondary scans after main scan completes to avoid SSD I/O contention
                 if includeSpaceSources {
-                    self.scanSpaceSources()
+                    if incremental { self.loadMissingSpaceSources() }
+                    else { self.scanSpaceSources() }
                 }
                 if self.softwareRescanPending {
                     self.softwareRescanPending = false
-                    self.scan()
+                    self.scan(incremental: true)
                 } else if self.orphans.isEmpty && !self.scanningOrphans {
                     self.scanOrphans()
                 }
             }
         }
-    }
-
-    private func startTicker() {
-        ticker?.invalidate()
-        let t0 = Date()
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            self.elapsed = Date().timeIntervalSince(t0)
-        }
-    }
-
-    private func stopTicker() {
-        ticker?.invalidate()
-        ticker = nil
     }
 
     // MARK: - Homebrew Cask & Mach-O Arch detection
@@ -1763,25 +1879,30 @@ final class Inventory: ObservableObject {
 
     /// Blocking scan used by the offscreen snapshot tool.
     func scanSync() {
+        initialProbePending = false
+        disk = DiskSpace.current()
         let casks = Inventory.homebrewCaskIndex()
         let paths = SoftwareRegistry.discover(roots: Inventory.roots()).apps
         var found: [AppInfo] = []
         for url in paths {
             var info = Inventory.readBundle(url, caskIndex: casks)
-            info.size = Inventory.directorySize(url)
+            let bundleScan = Inventory.inventoryMeasurement(url)
+            info.size = bundleScan.bytes
+            info.incompleteBundleScan = !bundleScan.unreadable.isEmpty
+            info.bundleAccessDenied = bundleScan.denied
             found.append(info)
         }
         found.sort { $0.size > $1.size }
         let fda = Inventory.hasFullDiskAccess()
         let index = Inventory.libraryIndex()
-        let sizes = NSCache<NSString, NSNumber>()
         let dataOwners = Inventory.dataOwnerPaths(in: found)
+        let leftoverSizes = DirectorySizeCache()
         for i in found.indices where dataOwners.contains(found[i].id) {
-            found[i].leftovers = Inventory.leftovers(for: found[i], index: index, fda: fda, sizes: sizes)
+            found[i].leftovers = Inventory.leftovers(for: found[i], index: index, fda: fda, sizes: leftoverSizes)
         }
         apps = found
         fullDiskAccess = fda
-        status = "完成 · \(found.count) 个 App"
+        scanMeter.finishSync(count: found.count)
     }
 
     static func hasFullDiskAccess() -> Bool {
@@ -1829,28 +1950,63 @@ final class Inventory: ObservableObject {
         allocatedSize(url, recordingErrors: false).bytes
     }
 
-    static func measureDirectory(_ url: URL) -> (bytes: Int64, unreadable: Set<String>) {
-        allocatedSize(url, recordingErrors: true)
+    static func measureDirectory(_ url: URL, control: ScanControl? = nil) -> (bytes: Int64, unreadable: Set<String>) {
+        let result = inventoryMeasurement(url, control: control)
+        return (result.bytes, result.unreadable)
     }
 
-    private static func allocatedSize(_ url: URL, recordingErrors: Bool) -> (bytes: Int64, unreadable: Set<String>) {
+    typealias Measurement = (bytes: Int64, unreadable: Set<String>, denied: Bool)
+
+    static func inventoryMeasurement(_ url: URL, control: ScanControl? = nil) -> Measurement {
+        allocatedSize(url, recordingErrors: true, control: control)
+    }
+
+    static func readIssues(_ apps: [AppInfo]) -> (denied: Int, other: Int) {
+        var failed = Set<String>()
+        var denied = Set<String>()
+        for app in apps {
+            if app.incompleteBundleScan == true {
+                failed.insert(app.id)
+                if app.bundleAccessDenied == true { denied.insert(app.id) }
+            }
+            for item in app.leftovers where item.restricted {
+                failed.insert(item.id)
+                if item.accessDenied == true { denied.insert(item.id) }
+            }
+        }
+        return (denied.count, failed.count - denied.count)
+    }
+
+    private static func allocatedSize(_ url: URL, recordingErrors: Bool, control: ScanControl? = nil) -> Measurement {
+        var denied = false
         let path = url.path
         var total: Int64 = 0
         var unreadable: Set<String> = []
+        var links = FileLinkTracker()
         path.withCString { cstr in
             var cPaths: [UnsafeMutablePointer<CChar>?] = [strdup(cstr), nil]
             defer { free(cPaths[0]) }
             guard let fts = fts_open(&cPaths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else {
+                denied = errno == EACCES || errno == EPERM
                 if recordingErrors { unreadable.insert(path) }
                 return
             }
             defer { fts_close(fts) }
+            var visited = 0
             while let ent = fts_read(fts) {
+                if visited % 256 == 0, let control, !control.checkpoint() {
+                    unreadable.insert(path)
+                    return
+                }
+                visited += 1
                 switch Int32(ent.pointee.fts_info) {
                 case FTS_F:
-                    guard let st = ent.pointee.fts_statp else { continue }
+                    guard let st = ent.pointee.fts_statp, links.include(st.pointee) else { continue }
                     total += Int64(st.pointee.st_blocks) * 512
                 case FTS_DNR, FTS_ERR, FTS_NS:
+                    // A child may disappear while an app rotates its logs.
+                    if ent.pointee.fts_level > 0 && ent.pointee.fts_errno == ENOENT { continue }
+                    if ent.pointee.fts_errno == EACCES || ent.pointee.fts_errno == EPERM { denied = true }
                     if recordingErrors { unreadable.insert(String(cString: ent.pointee.fts_path)) }
                 default:
                     break
@@ -1858,7 +2014,7 @@ final class Inventory: ObservableObject {
             }
         }
 
-        return (total, unreadable)
+        return (total, unreadable, denied)
     }
 
     static func breakdownTiles(for app: AppInfo) -> [BreakdownTile] {
@@ -1967,31 +2123,29 @@ final class Inventory: ObservableObject {
     }
 
     static func leftovers(for app: AppInfo, index: [LibraryEntry], fda: Bool,
-                          sizes: NSCache<NSString, NSNumber>? = nil) -> [Leftover] {
+                          sizes: DirectorySizeCache? = nil) -> [Leftover] {
         let tokens = matchTokens(app)
         guard !tokens.isEmpty else { return [] }
-        var picked: [(URL, Bool)] = []
+        var picked: [URL] = []
         var seen = Set<String>()
         for ent in index {
             guard tokens.contains(where: { ent.norm.contains($0) }) else { continue }
             guard !seen.contains(ent.url.path) else { continue }
             if seen.contains(ent.url.deletingLastPathComponent().path) { continue }
             seen.insert(ent.url.path)
-            picked.append((ent.url, ent.nested))
+            picked.append(ent.url)
         }
         var out: [Leftover] = []
-        for (url, nested) in picked {
-            let path = url.path as NSString
-            let size: Int64
-            if let cached = sizes?.object(forKey: path) {
-                size = cached.int64Value
-            } else {
-                size = directorySize(url)
-                sizes?.setObject(NSNumber(value: size), forKey: path)
+        for url in picked {
+            let scan = sizes?.scan(url) ?? inventoryMeasurement(url)
+            let size = scan.bytes
+            if scan.unreadable.contains(url.path) {
+                var info = stat()
+                if lstat(url.path, &info) != 0 && errno == ENOENT { continue }
             }
-            let restricted = size == 0 && (nested || !fda && url.path.contains("/Library/Containers/"))
+            let restricted = !scan.unreadable.isEmpty
             guard size > 1024 * 512 || restricted else { continue }
-            out.append(Leftover(id: url.path, url: url, size: size, restricted: restricted))
+            out.append(Leftover(id: url.path, url: url, size: size, restricted: restricted, accessDenied: scan.denied))
         }
         return out.sorted { $0.size > $1.size }
     }

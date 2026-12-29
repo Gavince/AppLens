@@ -16,13 +16,20 @@ struct CleanupPreview: Identifiable {
     let title: String
     let items: [CleanupPreviewItem]
     let perform: () -> Void
+
+    var occupiedBytes: Int64 {
+        let roots = items.map {
+            StorageRoot(path: $0.url.standardizedFileURL.path, name: $0.name, bytes: $0.bytes, page: .overview)
+        }
+        return StorageRoot.group(roots).reduce(0) { $0 + $1.bytes }
+    }
 }
 
 extension ContentView {
     func cleanupPreviewSheet(_ preview: CleanupPreview) -> some View {
         VStack(alignment: .leading, spacing: 13) {
             Text(preview.title).font(.system(size: 17, weight: .semibold))
-            Text("\(preview.items.count) 项 · 扫描时占用 \(humanSize(preview.items.reduce(0) { $0 + $1.bytes }))")
+            Text("\(preview.items.count) 项 · 扫描时占用 \(humanSize(preview.occupiedBytes))")
                 .foregroundStyle(T.text2)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 13) {
@@ -45,7 +52,7 @@ extension ContentView {
                 .padding(.trailing, 6)
             }
             .frame(minHeight: 100, idealHeight: min(320, CGFloat(preview.items.count * 105)), maxHeight: 320)
-            Text("移动后可从清理记录尝试还原。清空废纸篓会移除还原来源。")
+            Text("移入废纸篓后可尝试还原，清空后才会释放空间。共享文件可能使实际释放量低于扫描占用。")
                 .foregroundStyle(T.text2)
             HStack {
                 Spacer()

@@ -58,6 +58,32 @@ import SQLite3
         precondition(grokEvents[0].cwd == "/work/demo" && grokEvents[0].counts == TokenCounts(input:186424,output:1067,read:1664))
         let grokQuote = APIProvider.estimate(grokEvents[0].model, grokEvents[0].counts)
         precondition(grokQuote != nil && abs(grokQuote!.lowerBound - 0.380082) < 0.000001)
+        let daemon = root.appendingPathComponent(".grok/agent-host-daemon")
+        try FileManager.default.createDirectory(at:daemon,withIntermediateDirectories:true)
+        let daemonLog = """
+            2026-12-25T00:30:00.000Z DEBUG Setting token details for client token ring meta={module_version: "test", loop: "local_loop", action: "userMessageAction", modelName: "grok-4.7", usedTokens: 1050, maxTokens: 256000, inputTokens: 1000, outputTokens: 50, cacheReadTokens: 200, cacheWriteTokens: 0}
+            2026-12-25T00:30:00.000Z DEBUG Setting token details for client token ring meta={module_version: "test", loop: "local_loop", action: "userMessageAction", modelName: "grok-4.7", usedTokens: 1050, maxTokens: 256000, inputTokens: 1000, outputTokens: 50, cacheReadTokens: 200, cacheWriteTokens: 0}
+            2026-12-25T00:31:00.000Z INFO unrelated line inputTokens: 9 outputTokens: 9
+            2026-12-13T02:19:00.401Z DEBUG Setting token details for client token ring meta={modelName: "grok-4.7-build", inputTokens: 188088, outputTokens: 1067, cacheReadTokens: 1664, cacheWriteTokens: 0}
+
+            """
+        try daemonLog.write(to:daemon.appendingPathComponent("daemon.log"),atomically:true,encoding:.utf8)
+        let mixed = reader.scan(home:root)
+        let mixedGrok = mixed.events.filter { $0.tool == "Grok Build" }
+        let desktop = mixedGrok.filter { $0.model == "grok-4.7" }
+        precondition(desktop.count == 1 && desktop[0].counts == TokenCounts(input:800,output:50,read:200))
+        precondition(mixedGrok.filter { $0.model == "grok-4.7-build" }.count == 1)
+        precondition(mixedGrok.contains { $0.model == "grok-4.7-build" && $0.counts == TokenCounts(input:186424,output:1067,read:1664) })
+        precondition(mixed.events.contains { $0.tool == "Antigravity" })
+        var shanghai = Calendar(identifier:.gregorian)
+        shanghai.timeZone = TimeZone(secondsFromGMT:8 * 3600)!
+        let morning = ISO8601DateFormatter().date(from:"2026-12-25T01:00:00Z")!
+        let todayGrok = mixedGrok.filter { $0.date >= shanghai.startOfDay(for:morning) && $0.date <= morning }
+        precondition(todayGrok.count == 1 && todayGrok[0].counts.total == 1050)
+        let trend = TokenTrend(todayGrok,period:.today,now:morning,calendar:shanghai)
+        precondition(trend.total == 1050 && trend.bins[8].total == 1050)
+        let rows = UsageRank.group(todayGrok,by:"工具与 API",prices:[:]) { _,_ in nil }
+        precondition(rows.count == 1 && rows[0].id == "Grok Build" && rows[0].tokens == 1050)
         print("Harness, Antigravity, and Grok Build usage fixtures passed")
     }
 }

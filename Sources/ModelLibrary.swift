@@ -50,7 +50,7 @@ enum ModelLibrary: String, CaseIterable, Identifiable {
         return values?.isDirectory == true && values?.isSymbolicLink == false
     }
 
-    static func containsWeights(at repo: URL, coverage: inout ScanCoverage) -> Bool {
+    static func containsWeights(at repo: URL, coverage: inout ScanCoverage, control: ScanControl? = nil) -> Bool {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
         var unreadable: Set<String> = []
         guard let entries = FileManager.default.enumerator(at: repo, includingPropertiesForKeys: keys,
@@ -63,6 +63,7 @@ enum ModelLibrary: String, CaseIterable, Identifiable {
         }
         defer { coverage.unreadable.formUnion(unreadable) }
         for case let url as URL in entries {
+            guard control?.checkpoint() != false else { return false }
             guard ["gguf", "safetensors"].contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
                   values.isSymbolicLink == false else { continue }
@@ -74,7 +75,7 @@ enum ModelLibrary: String, CaseIterable, Identifiable {
 
 extension ModelLibrary {
     // Group sibling files for multi-shard models. Never charge unrelated project files.
-    static func weightFolders(root: URL, excluding roots: [URL], coverage: inout ScanCoverage) -> [(URL,Int64)] {
+    static func weightFolders(root: URL, excluding roots: [URL], coverage: inout ScanCoverage, control: ScanControl? = nil) -> [(URL,Int64)] {
         let root = ScanCoverage.canonical(root)
         let roots = roots.map(ScanCoverage.canonical)
         guard !roots.contains(where: { root.path == $0.path || root.path.hasPrefix($0.path + "/") }) else { return [] }
@@ -83,10 +84,12 @@ extension ModelLibrary {
         var queue = [root]
         let keys: [URLResourceKey] = [.isDirectoryKey,.isSymbolicLinkKey,.isPackageKey]
         while let dir = queue.popLast() {
+            guard control?.checkpoint() != false else { return [] }
             guard let entries = coverage.contents(dir,keys:keys,options:[.skipsHiddenFiles],expected:true) else { continue }
             var bytes: Int64 = 0
             var found = false
             for url in entries where !excluded.contains(url.path) {
+                guard control?.checkpoint() != false else { return [] }
                 guard let info = try? url.resourceValues(forKeys:Set(keys)) else {
                     coverage.unreadable.insert(url.path)
                     continue

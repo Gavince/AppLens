@@ -40,5 +40,7 @@ extension RunningGroup {
         let key = name.lowercased()
         return ["python","node","uv","cargo","rustc","go","ruby","java","deno","bun","swift","docker","xcode","code","cursor","codex","claude","antigravity","grok build","deepseek harness","ollama","lm studio","gemini","mlx","llama-server","jupyter"].contains(key)
             || key.hasPrefix("python3") || key.hasPrefix("mlx.") || key.hasPrefix("ollama ")
+            || key.contains("lerobot") || key.contains("torch") || key.contains("mlx")
+            || key.hasSuffix("-train") || key.hasSuffix("_train")
     }
 }

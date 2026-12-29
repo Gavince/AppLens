@@ -26,6 +26,7 @@ extension ContentView {
 
     var orphansArea: some View {
         VStack(spacing: 0) {
+            CleanupDiscoveryBanner(language: language) { sendToSmartClean(inv.orphans.filter(\.checked).map(\.url.path)) }
             orphanHeader
             Divider().overlay(T.border1)
             orphanFilterBar
@@ -173,7 +174,7 @@ extension ContentView {
             Spacer()
             Button("取消勾选") { for i in inv.orphans.indices { inv.orphans[i].checked = false } }
                 .buttonStyle(GhostButtonStyle())
-            Button("移到废纸篓") { previewOrphanCleanup(inv.orphans.filter(\.checked)) }
+            Button(CleanupRoute.batchTitle) { sendToSmartClean(inv.orphans.filter(\.checked).map(\.url.path)) }
                 .buttonStyle(GhostButtonStyle(destructive: true))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

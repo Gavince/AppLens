@@ -109,7 +109,9 @@ extension ContentView {
                 List(items, selection: $workspace.selection) { project in
                     let ai = project.sizes.filter { $0.key.ai }.values.reduce(0,+)
                     let summary = ui.overviewPrivacy ? nil : workspace.monthly[project.id]
-                    workspaceRow(project.url, "folder", summary ?? (ai > 0 ? "AI 资产 " + humanSize(ai) : project.marker), project.bytes)
+                    let fallback = ai > 0 ? "AI 资产 " + humanSize(ai) : project.marker
+                    let subtitle = ProjectUsageHint.listSubtitle(hasLedger: TokenStore.shared.ledger != nil, scanning: TokenStore.shared.scanning, monthly: summary, fallback: fallback)
+                    workspaceRow(project.url, "folder", subtitle, project.bytes)
                 }.overlay { workspaceEmpty(items.isEmpty) }
             }
             if !development.snapshot.index.coverage.unreadable.isEmpty || development.snapshot.index.limited > 0 {
@@ -117,7 +119,17 @@ extension ContentView {
             }
         }
         .listStyle(.plain)
-        .onAppear { development.loadIfNeeded(); inv.scanPorts(); if inv.localModels.isEmpty { inv.scanLocalModels() } }
+        .task { await development.loadIfVisible() }
+        .onAppear {
+            inv.scanPorts(); if inv.localModels.isEmpty { inv.scanLocalModels() }
+            TokenStore.shared.ensureLoaded()
+        }
+        .safeAreaInset(edge: .bottom) {
+            if TokenStore.shared.ledger != nil && workspace.monthly.isEmpty && !ui.overviewPrivacy {
+                Text(ProjectUsageHint.missingLogs(files: TokenStore.shared.ledger?.files ?? [:]) + " · " + ProductLimits.estimateNotBill)
+                    .font(.caption).foregroundStyle(T.text2).padding(8)
+            }
+        }
         .onReceive(TokenStore.shared.$ledger.combineLatest(TokenStore.shared.$prices)) { ledger, prices in
             workspace.indexUsage(ledger, prices:prices, roots:Set(development.snapshot.index.projects.keys))
         }

@@ -27,7 +27,7 @@ struct AccountKeychain: AccountSecrets {
     }
     func add(_ key:String, account:LinkedAccount) throws {
         var item = attributes(account)
-        item[kSecAttrLabel as String] = "AppLens · " + account.vendor.rawValue
+        item[kSecAttrLabel as String] = "MacLens · " + account.vendor.rawValue
         item[kSecValueData as String] = Data(key.utf8)
         guard SecItemAdd(item as CFDictionary,nil) == errSecSuccess else {
             throw VendorAccount.Issue(reason:"无法保存到钥匙串，未绑定。")

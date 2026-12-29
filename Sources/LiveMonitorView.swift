@@ -28,14 +28,13 @@ struct Sparkline: View {
                     path.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: h))
                     path.closeSubpath()
                 }
-                .fill(LinearGradient(colors: [color.opacity(0.22), color.opacity(0.02)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(T.Chart.area(color))
 
                 Path { path in
                     path.move(to: pts[0])
                     for pt in pts.dropFirst() { path.addLine(to: pt) }
                 }
-                .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .stroke(color, style: T.Chart.line)
             }
         }
     }
@@ -186,6 +185,7 @@ extension ContentView {
 
             Button {
                 ui.trainingMode.toggle()
+                ui.trainingModeUserDisabled = !ui.trainingMode
             } label: {
                 Label(ui.trainingMode ? "任务监控 · 开" : "任务监控", systemImage: "cpu.fill")
                     .font(T.Font.caption.weight(.semibold))
@@ -389,7 +389,7 @@ extension ContentView {
                     ui.selectedRunningID = nil
                     if ui.liveSortKey == .procs { ui.liveSortKey = .memory }
                 })) {
-                    Text("活跃应用").tag(false)
+                    Text("活跃任务").tag(false)
                     Text("全部进程").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 150)
                 ForEach(LiveFilter.allCases.filter { !processScope || $0 != .multiProc }) { f in
@@ -423,7 +423,7 @@ extension ContentView {
 
     private var liveColumnHeader: some View {
         HStack(spacing: 10) {
-            liveSortButton(processScope ? "进程" : "应用", .name, width: 120, alignment: .leading)
+            liveSortButton(processScope ? "进程" : "任务", .name, width: 120, alignment: .leading)
             Spacer(minLength: 6)
             if processScope { Text("PID").font(.caption).frame(width: 54, alignment: .trailing) }
             else { liveSortButton("进程数", .procs, width: 54) }
@@ -518,7 +518,7 @@ extension ContentView {
                 .help("安全退出 \(g.name)")
             }
 
-            Text(g.individual ? String(g.children[0].pid) : String(g.procs))
+            Text(g.individual ? String(g.children.first?.pid ?? 0) : String(g.procs))
                 .font(.system(size: 11, weight: g.procs >= 10 ? .semibold : .regular))
                 .monospacedDigit()
                 .foregroundStyle(T.text2)

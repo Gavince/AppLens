@@ -30,8 +30,8 @@ enum OfficialReset {
     static let active: TimeInterval = 72 * 3600
     static let historyMemory: TimeInterval = 180 * 24 * 3600
     static let cluster: TimeInterval = 36 * 3600
-    static let quiet: TimeInterval = 6 * 3600
-    static let hot: TimeInterval = 45 * 60
+    static let checkHours = [8, 12, 17]
+    static let scheduleText = checkHours.map { String(format: "%02d:00", $0) }.joined(separator: "、")
 
     /// Verified announcement times. Posts inside one 36-hour wave count as a single reset.
     static let prior: [Mark] = [
@@ -224,31 +224,17 @@ enum OfficialReset {
         return gaps.count.isMultiple(of: 2) ? (gaps[mid - 1] + gaps[mid]) / 2 : gaps[mid]
     }
 
-    /// Hot polling starts at 75% of the usual gap and stops after twice that gap.
-    static func spacing(for dates: [Date], now: Date) -> TimeInterval {
-        let points = events(dates)
-        guard let gap = medianGap(points), let last = points.last else { return quiet }
-        let since = now.timeIntervalSince(last)
-        return since >= gap * 0.75 && since <= gap * 2 ? hot : quiet
-    }
-
-    static func due(groups: [[Date]], now: Date, lastAttempt: Date) -> Bool {
-        if lastAttempt == .distantPast { return true }
-        let spacing = groups.map { Self.spacing(for: $0, now: now) }.min() ?? quiet
-        return now.timeIntervalSince(lastAttempt) >= spacing
-    }
-
-    static func phrase(dates: [Date], now: Date) -> String {
-        let points = events(dates)
-        guard let gap = medianGap(points), let last = points.last else { return "每 6 小时自动检测" }
-        let days = max(1, Int((gap / 86400).rounded()))
-        let since = now.timeIntervalSince(last)
-        if since >= gap * 0.75 && since <= gap * 2 { return "历史间隔约 \(days) 天，已到检测窗口" }
-        if since < gap * 0.75 {
-            let window = last.addingTimeInterval(gap * 0.75)
-            return "历史间隔约 \(days) 天，窗口约 " + window.formatted(.dateTime.month().day())
-        }
-        return "历史间隔约 \(days) 天，每 6 小时自动检测"
+    // Scheduled checks still claim the minute they run. Missed slots can catch up later.
+    static func claimCheck(now: Date, manual: Bool, defaults: UserDefaults,
+                           calendar: Calendar = .current) -> Bool {
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        guard let hour = parts.hour, checkHours.contains(hour), parts.minute == 0 else { return manual }
+        let key = "resetCheckDay.\(hour)"
+        let day = (parts.year ?? 0) * 10000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
+        guard manual || defaults.integer(forKey: key) != day else { return false }
+        // Claim before networking so a failed request or relaunch cannot repeat the round.
+        defaults.set(day, forKey: key)
+        return true
     }
 
     /// Posts still present on the public profile. Quoted posts from other accounts are skipped.
@@ -350,14 +336,81 @@ enum OfficialReset {
     }
 }
 
+enum ResetWatchCopy {
+    struct Row: Equatable {
+        let badge: String
+        let headline: String
+        let quote: String?
+        let footnote: String
+        let tintName: String
+    }
+
+    static func presentation(_ status: OfficialReset.Forecast, now: Date) -> (String, String, String) {
+        switch status {
+        case .idle: return ("暂无预告", "secondary", "暂无新的重置预告")
+        case .pending: return ("已发预告", "blue", "具体时间待确认")
+        case .completed: return ("已宣布完成", "green", "官方已确认本次重置")
+        case .expired: return ("预计时间已过", "secondary", "等待官方确认")
+        case .running: return ("正在重置", "purple", "官方已宣布开始重置")
+        case .timed(let date, let deadline):
+            let seconds = date.timeIntervalSince(now)
+            let stamp = date.formatted(.dateTime.month().day().hour().minute())
+            let text = "预计 " + stamp + (deadline ? " 前" : " 左右")
+            if seconds <= 3600 { return ("临近重置", "red", text) }
+            if seconds <= 10800 { return ("即将重置", "orange", text) }
+            return ("已发预告", "blue", text)
+        }
+    }
+
+    static func row(failed: Bool, reason: String?, lastSuccess: Date?, notice: OfficialReset.Notice?, now: Date, includeReason: Bool = true) -> Row {
+        let status = OfficialReset.Forecast.status(notice, now: now)
+        let (label, tint, summary) = presentation(status, now: now)
+        let quote: String? = {
+            guard let notice, status != .idle else { return nil }
+            return OfficialReset.excerpt(notice.text)
+        }()
+        if failed {
+            var parts: [String] = []
+            if let lastSuccess {
+                parts.append("上次成功 " + lastSuccess.formatted(.dateTime.month().day().hour().minute()))
+            } else {
+                parts.append("尚未成功检测")
+            }
+            if includeReason, let reason, !reason.isEmpty { parts.append(reason) }
+            return Row(badge: "暂未更新", headline: summary, quote: quote,
+                       footnote: parts.joined(separator: " · "), tintName: "orange")
+        }
+        if lastSuccess == nil {
+            return Row(badge: "待检测", headline: "等待检测，也可手动刷新", quote: nil,
+                       footnote: "", tintName: "secondary")
+        }
+        let checked = "检测于 " + lastSuccess!.formatted(.dateTime.month().day().hour().minute())
+        return Row(badge: label, headline: summary, quote: quote, footnote: checked, tintName: tint)
+    }
+
+    static func sharedFailure(_ failures: [String: String]) -> String? {
+        let reasons = OfficialReset.Person.watched.compactMap { failures[$0.handle] }
+        guard reasons.count == OfficialReset.Person.watched.count, let first = reasons.first,
+              reasons.allSatisfy({ $0 == first }) else { return nil }
+        return first
+    }
+
+    static func shouldCatchUp(now: Date, lastSuccess: Date?, failed: Bool, lastAttempt: Date?, cooldown: TimeInterval) -> Bool {
+        if let lastAttempt, now.timeIntervalSince(lastAttempt) < cooldown { return false }
+        if failed { return true }
+        guard let lastSuccess else { return true }
+        return now.timeIntervalSince(lastSuccess) >= 6 * 3600
+    }
+}
+
 @MainActor final class ResetWatch: ObservableObject {
     static let shared = ResetWatch()
     @Published private(set) var notices: [OfficialReset.Notice] = []
     @Published private(set) var failures: [String: String] = [:]
     @Published private(set) var loading = false
     @Published private(set) var lastSuccess: [String:Date] = [:]
+    private var lastAttempt: Date?
     private var marks: [OfficialReset.Mark] = []
-    private var attempted = Date.distantPast
     private var timer: Timer?
     private let defaults: UserDefaults
     private let session: URLSession
@@ -365,7 +418,9 @@ enum OfficialReset {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        failures = defaults.dictionary(forKey: "resetCheckFailures") as? [String:String] ?? [:]
         lastSuccess = defaults.dictionary(forKey:"resetLastSuccess") as? [String:Date] ?? [:]
+        lastAttempt = defaults.object(forKey:"resetLastAttempt") as? Date
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
@@ -387,23 +442,28 @@ enum OfficialReset {
         Task { await refreshIfDue() }
     }
 
-    func phrase(for handle: String, now: Date = Date()) -> String {
-        OfficialReset.phrase(dates: marks.filter { $0.handle == handle }.map(\.date), now: now)
-    }
-
     func latest(_ person:OfficialReset.Person, now:Date) -> OfficialReset.Notice? {
         notices.first { $0.handle == person.handle && $0.date <= now }
     }
 
     func refreshIfDue() async {
-        if Date().timeIntervalSince(attempted) >= 900 { await refresh(force:true) }
-        else if !loading { remind(now:Date(),newIDs:[]) }
+        await refresh()
     }
 
     func refresh(force: Bool = false) async {
-        guard !loading, force || Date().timeIntervalSince(attempted) >= 900 else { return }
+        guard !loading else { return }
+        let checkTime = Date()
+        let oldestSuccess = OfficialReset.Person.watched.compactMap { lastSuccess[$0.handle] }.min()
+        let catchUp = ResetWatchCopy.shouldCatchUp(now: checkTime, lastSuccess: oldestSuccess,
+                                                   failed: !failures.isEmpty, lastAttempt: lastAttempt, cooldown: 900)
+        let scheduled = !force && !catchUp && OfficialReset.claimCheck(now: checkTime, manual: false, defaults: defaults)
+        guard force || catchUp || scheduled else {
+            remind(now: checkTime, newIDs: [])
+            return
+        }
+        lastAttempt = checkTime
+        defaults.set(checkTime, forKey: "resetLastAttempt")
         loading = true
-        attempted = Date()
         let known = Set(notices.map(\.id))
         defer { loading = false }
         var merged = Dictionary(uniqueKeysWithValues: notices.map { ($0.id, $0) })
@@ -425,6 +485,7 @@ enum OfficialReset {
         let now = Date()
         notices = OfficialReset.retain(Array(merged.values), now: now)
         failures = errors
+        defaults.set(errors, forKey: "resetCheckFailures")
         defaults.set(try? JSONEncoder().encode(notices), forKey: "officialResetNotices")
         defaults.set(try? JSONEncoder().encode(marks), forKey: "officialResetMarks")
         defaults.set(lastSuccess,forKey:"resetLastSuccess")

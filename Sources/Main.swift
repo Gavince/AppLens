@@ -69,6 +69,7 @@ private final class InitialCPU: ObservableObject {
 private struct MenuBarPanel: View {
     @StateObject private var initial = InitialCPU()
     @ObservedObject var usage = TokenStore.shared
+    @ObservedObject private var quota = QuotaState.shared
     @ObservedObject var monitor: SystemMonitor
     @Environment(\.openWindow) private var openWindow
 
@@ -137,16 +138,22 @@ private struct MenuBarPanel: View {
                         Text(disk.total > 0 ? "可用 " + humanSize(disk.available) : "—")
                     }.font(.callout)
                     ProgressView(value: disk.usedRatio).tint(disk.usedRatio > 0.9 ? Color.orange : .blue)
+                    if disk.total > 0 && Double(disk.available) / Double(disk.total) < 0.18 {
+                        Text("空间偏低，点此查看").font(.caption).foregroundStyle(.orange)
+                    }
                 }.contentShape(Rectangle())
             }
             Divider()
-            Button { show(.usage) } label: {
+            Button {
+                if usage.ledger == nil { usage.ensureLoaded() }
+                show(.usage)
+            } label: {
                 HStack {
                     Text("今日 Token").font(.callout).foregroundStyle(.secondary)
                     if usage.ledger != nil {
                         let total = usage.today
                         Text(TokenNotation.compact.display(total)).font(.system(size: 17, weight: .bold)).help(total.formatted() + " tokens")
-                    } else { Text("查看用量").foregroundStyle(T.blue) }
+                    } else { Text(MenuBarAction.tokenLabel(hasLedger: false, today: 0)).foregroundStyle(T.blue) }
                     Spacer()
                     if let date = usage.ledger?.updated {
                         Text(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))
@@ -155,11 +162,15 @@ private struct MenuBarPanel: View {
                 }.contentShape(Rectangle())
             }
             MenuQuota().contentShape(Rectangle()).onTapGesture { show(.accounts) }
+            if quota.low {
+                Button("额度偏低，查看账户") { show(.accounts) }
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if !monitor.groups.isEmpty {
                 Divider()
                 VStack(spacing: 6) {
                     HStack {
-                        Text("活跃应用")
+                        Text("活跃任务")
                         Spacer()
                         Text("CPU").frame(width: 55, alignment: .trailing)
                         Text("内存").frame(width: 72, alignment: .trailing)
@@ -167,7 +178,11 @@ private struct MenuBarPanel: View {
                     ForEach(Array(monitor.groups.prefix(3))) { g in
                         Button { show(.processes, group: g.id) } label: {
                             HStack {
-                                Image(nsImage: IconCache.icon(forPath: g.path)).resizable().frame(width: 16, height: 16)
+                                if g.individual {
+                                    Image(systemName: "terminal").frame(width: 16, height: 16)
+                                } else {
+                                    Image(nsImage: IconCache.icon(forPath: g.path)).resizable().frame(width: 16, height: 16)
+                                }
                                 Text(g.name).lineLimit(1)
                                 Spacer()
                                 Text(String(format: "%.0f%%", g.cpu)).frame(width: 55, alignment: .trailing)
@@ -247,7 +262,7 @@ private struct MenuStatusLabel: View {
         HStack(spacing:4) {
             Image(systemName:icon).accessibilityLabel("MacLens")
             if mode == "今日 Token" {
-                Text(usage.ledger == nil ? "—" : TokenNotation.compact.display(usage.today))
+                Text(MenuBarAction.tokenLabel(hasLedger: usage.ledger != nil, today: usage.today))
             } else if mode == "Codex 额度" {
                 TimelineView(.periodic(from:.now,by:60)) { clock in
                     Text(["5 小时","每周"].map { title -> String in

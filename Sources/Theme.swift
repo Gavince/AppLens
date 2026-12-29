@@ -123,12 +123,12 @@ enum T {
     static let bgBase  = Color(nsColor: .windowBackgroundColor)
     static let canvas  = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? nsColor(0x16171A)
-            : nsColor(0xF4F5F7)
+            ? nsColor(0x14171D)
+            : nsColor(0xF4F7FB)
     })
     static let cardFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? nsColor(0x212328)
+            ? nsColor(0x20242D)
             : nsColor(0xFFFFFF)
     })
     static let layer1  = Color(nsColor: .underPageBackgroundColor)
@@ -152,22 +152,34 @@ enum T {
     static let amber   = Color.orange
     static let green   = Color.green
 
-    /// Unified 5-level macOS HIG typography scale (scales with Dynamic Type).
+    /// Unified macOS HIG typography scale (scales with Dynamic Type).
     enum Font {
         static let hero       = SwiftUI.Font.largeTitle.weight(.bold)
-        static let cardTitle  = SwiftUI.Font.headline
+        static let cardTitle  = SwiftUI.Font.headline.weight(.semibold)
         static let body       = SwiftUI.Font.body
         static let bodyMedium = SwiftUI.Font.callout.weight(.medium)
         static let caption    = SwiftUI.Font.caption
-        static let micro      = SwiftUI.Font.caption2.weight(.medium)
+        static let micro      = SwiftUI.Font.caption.weight(.medium)
     }
 
     /// 4pt / 8pt spacing & concentric corner radius tokens.
     enum Space {
+        static let iconGap: CGFloat = 8
+        static let buttonX: CGFloat = 12
+        static let buttonY: CGFloat = 6
         static let page: CGFloat = 20
         static let section: CGFloat = 12
         static let card: CGFloat = 16
         static let compactCard: CGFloat = 12
+    }
+
+    enum Chart {
+        static let track = Color.primary.opacity(0.08)
+        static let line = StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+        static func area(_ color: Color) -> LinearGradient {
+            LinearGradient(colors: [color.opacity(0.20), color.opacity(0.01)],
+                           startPoint: .top, endPoint: .bottom)
+        }
     }
 
     enum Radius {
@@ -215,8 +227,8 @@ struct LensBackdrop: View {
             T.canvas
             if glass.active {
                 let accent = (AppAccentTheme(rawValue:theme) ?? .system).swatch
-                LinearGradient(colors:[accent.opacity(scheme == .dark ? 0.19 : 0.13),
-                                       .clear, Color.indigo.opacity(0.09)],
+                LinearGradient(colors:[accent.opacity(scheme == .dark ? 0.09 : 0.045),
+                                       .clear, Color.indigo.opacity(0.035)],
                                startPoint:.topLeading,endPoint:.bottomTrailing)
             }
         }.allowsHitTesting(false)
@@ -233,7 +245,7 @@ struct LensChrome: View {
 }
 
 struct SurfaceCard<Content: View>: View {
-    var glass = LensGlass()
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = T.Space.card
     var cornerRadius: CGFloat = T.Radius.card
@@ -241,38 +253,24 @@ struct SurfaceCard<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        let strokeColor: Color = {
-            if let tint { return tint.opacity(colorScheme == .dark ? 0.34 : 0.24) }
-            return colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.065)
-        }()
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let dark = colorScheme == .dark
+        let strong = contrast == .increased
+        let border = strong ? Color.primary.opacity(0.48)
+            : tint?.opacity(dark ? 0.36 : 0.24) ?? Color.primary.opacity(dark ? 0.14 : 0.09)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                ZStack {
-                    let shape = RoundedRectangle(cornerRadius:cornerRadius,style:.continuous)
-                    if glass.active {
-                        // Cards share the window backdrop. Avoid a live blur layer per row.
-                        shape.fill(T.cardFill.opacity(colorScheme == .dark ? 0.76 : 0.72))
-                        shape.strokeBorder(LinearGradient(colors:[.white.opacity(colorScheme == .dark ? 0.2 : 0.85),.clear],
-                                                         startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
-                    } else {
-                        shape.fill(T.cardFill)
-                    }
-                    if let tint {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(tint.opacity(colorScheme == .dark ? 0.10 : 0.055))
-                    }
+            .background {
+                // Shadow only the opaque surface, never the text or live chart.
+                shape.fill(T.cardFill)
+                    .shadow(color: .black.opacity(strong ? 0 : (dark ? 0.18 : 0.035)),
+                            radius: 4, y: 2)
+                if let tint {
+                    shape.fill(tint.opacity(dark ? 0.09 : 0.04))
                 }
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 0.5)
-            )
-            .shadow(color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.045),
-                    radius: colorScheme == .dark ? 4 : 6, x: 0, y: colorScheme == .dark ? 2 : 2)
-            .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.025),
-                    radius: 1, x: 0, y: 0.5)
+                shape.strokeBorder(border, lineWidth: strong ? 1 : 0.75)
+            }
     }
 }
 
@@ -291,9 +289,10 @@ struct CardHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: T.Space.iconGap) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(T.Font.cardTitle)
+                .accessibilityHidden(true)
                 .foregroundStyle(color)
             Text(title)
                 .font(T.Font.cardTitle)
@@ -329,12 +328,12 @@ struct SegmentedStorageBar: View {
             let safeTotal = max(Double(total), 1)
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(T.layer3.opacity(0.65))
-                HStack(spacing: 1.5) {
+                    .fill(T.Chart.track)
+                HStack(spacing: 0) {
                     ForEach(segments) { seg in
                         if seg.bytes > 0 {
                             let frac = min(max(Double(seg.bytes) / safeTotal, 0), 1)
-                            let segW = max(4, w * CGFloat(frac))
+                            let segW = w * CGFloat(frac)
                             Rectangle()
                                 .fill(seg.color)
                                 .frame(width: segW)
@@ -343,6 +342,7 @@ struct SegmentedStorageBar: View {
                         }
                     }
                 }
+                .frame(width: w, alignment: .leading)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
@@ -351,12 +351,14 @@ struct SegmentedStorageBar: View {
 }
 
 struct GhostButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
     var destructive = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(T.Font.bodyMedium)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, T.Space.buttonX)
+            .padding(.vertical, T.Space.buttonY)
             .foregroundStyle(destructive ? T.red : T.text1)
             .background(
                 (destructive ? T.red.opacity(0.10) : T.cardFill),
@@ -364,27 +366,29 @@ struct GhostButtonStyle: ButtonStyle {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous)
-                    .strokeBorder(destructive ? T.red.opacity(0.28) : Color.primary.opacity(0.12), lineWidth: 0.5)
+                    .strokeBorder(destructive ? T.red.opacity(0.28) : Color.primary.opacity(contrast == .increased ? 0.55 : 0.14), lineWidth: contrast == .increased ? 1.5 : 0.75)
             )
             .shadow(color: Color.black.opacity(0.03), radius: 1, x: 0, y: 0.5)
-            .opacity(configuration.isPressed ? 0.72 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.5)
     }
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
     var tint: Color = T.accent
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(T.Font.bodyMedium.weight(.semibold))
-            .padding(.horizontal, 13)
-            .padding(.vertical, 6)
+            .padding(.horizontal, T.Space.buttonX)
+            .padding(.vertical, T.Space.buttonY)
             .foregroundStyle(.white)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
+            .background(tint, in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: contrast == .increased ? 1.5 : 0.75)
             )
-            .shadow(color: tint.opacity(0.24), radius: 3, x: 0, y: 1)
-            .opacity(configuration.isPressed ? 0.78 : 1)
+            .shadow(color: tint.opacity(0.14), radius: 3, x: 0, y: 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.5)
     }
 }

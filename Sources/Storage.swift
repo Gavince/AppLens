@@ -4,7 +4,11 @@ import AppKit
 // MARK: - Icon Cache
 
 enum IconCache {
-    private static let cache = NSCache<NSString, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
 
     static func icon(forPath path: String) -> NSImage {
         let key = path as NSString
@@ -20,6 +24,15 @@ enum IconCache {
 struct DiskSpace {
     let total: Int64
     let available: Int64
+    var free: Int64? = nil
+
+    static func capacity(total: Int64, free: Int64?, important: Int64?) -> DiskSpace {
+        guard total > 0 else { return DiskSpace(total: 0, available: 0) }
+        let validFree = free.flatMap { (0...total).contains($0) ? $0 : nil }
+        let estimate = important.flatMap { (1...total).contains($0) ? $0 : nil }
+        guard let available = estimate ?? validFree else { return DiskSpace(total: 0, available: 0) }
+        return DiskSpace(total: total, available: max(available, validFree ?? 0), free: validFree)
+    }
     var used: Int64 { max(0, total - available) }
     var usedRatio: Double { total > 0 ? Double(used) / Double(total) : 0 }
 
@@ -34,13 +47,8 @@ struct DiskSpace {
             return DiskSpace(total: 0, available: 0)
         }
         let total = Int64(vals.volumeTotalCapacity ?? 0)
-        let avail: Int64
-        if let imp = vals.volumeAvailableCapacityForImportantUsage, imp > 0 {
-            avail = imp
-        } else {
-            avail = Int64(vals.volumeAvailableCapacity ?? 0)
-        }
-        return DiskSpace(total: total, available: avail)
+        return capacity(total: total, free: vals.volumeAvailableCapacity.map { Int64($0) },
+                        important: vals.volumeAvailableCapacityForImportantUsage)
     }
 }
 

@@ -63,7 +63,8 @@ struct GrokQuota {
     }
 
     static func read(login:Bool) async throws -> Self {
-        let paths = [FileManager.default.homeDirectoryForCurrentUser.path + "/.local/bin/grok","/opt/homebrew/bin/grok","/usr/local/bin/grok"]
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths = [home + "/.grok/bin/grok", home + "/.local/bin/grok", "/opt/homebrew/bin/grok", "/usr/local/bin/grok"]
         guard let path = paths.first(where:FileManager.default.isExecutableFile(atPath:)) else {
             throw VendorAccount.Issue(reason:"未找到 Grok CLI，请先安装 Grok Build。")
         }
@@ -232,7 +233,7 @@ struct GrokQuotaView: View {
             }
             if !state.error.isEmpty { Text(state.error).foregroundStyle(T.amber) }
             if !overview {
-                Text("浏览器登录会更新 Grok CLI 当前账号。已登录可直接接入。若未弹出网页，可在终端执行 grok login --oauth。").font(.caption).foregroundStyle(T.text2)
+                Text("支持 ~/.grok/bin/grok（桌面版内置）及常见 CLI 路径。浏览器登录会更新当前账号；桌面版订阅剩余额度可在此同步。逐轮 Token 统计来自 Grok CLI 会话日志和桌面版 daemon.log。").font(.caption).foregroundStyle(T.text2)
             }
         }
         .preference(key:LocalAccountLabels.self,value:[.grok:!state.error.isEmpty ? "同步失败" : state.report != nil ? "已连接 · CLI 余额" : state.enabled ? "等待同步" : "未接入"])

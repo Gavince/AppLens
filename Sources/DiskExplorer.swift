@@ -73,7 +73,7 @@ struct DiskWalk {
         var output = Self()
         var files: [Int64:[URL]] = [:]
         var models: [String:[URL]] = [:]
-        var seen = Set<ino_t>()
+        var links = FileLinkTracker()
         var info = stat()
         guard lstat(root.path,&info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
         let device = info.st_dev
@@ -92,7 +92,7 @@ struct DiskWalk {
                 guard data.st_mode & S_IFMT == S_IFREG else { return false }
                 if data.st_nlink > 1 {
                     output.shared += 1
-                    guard seen.insert(data.st_ino).inserted else { return false }
+                    guard links.include(data) else { return false }
                 }
                 entry.count += 1
                 entry.bytes += data.st_blocks * 512
@@ -224,6 +224,9 @@ extension ContentView {
         let walk = explorer.result
         let entries = walk.entries.filter { ui.query.isEmpty || $0.name.localizedCaseInsensitiveContains(ui.query) }
         return VStack(alignment: .leading, spacing: 12) {
+            if compare {
+                CleanupDiscoveryBanner(language: language) { navigate(.smartClean) }
+            }
             HStack {
                 Menu("位置") {
                     ForEach([("个人目录",""),("下载","Downloads"),("文档","Documents"),("图片","Pictures"),("视频","Movies"),("开发项目","Developer")], id: \.1) { title, path in

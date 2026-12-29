@@ -4,6 +4,7 @@ struct CleaningDesk: View {
     @ObservedObject var inv: Inventory
     let query: String
     let refresh: Int
+    let prefill: Set<String>
     let cache: ([DevCacheItem]) -> Void
     private final class Picks: ObservableObject {
         @Published var paths = Set<String>()
@@ -14,8 +15,9 @@ struct CleaningDesk: View {
         let caches = inv.devCaches.filter { $0.safeToTrash && $0.size > 0 && eligible($0.url) }
         let builds = inv.projectArtifacts.filter { eligible($0.artifactURL) }
         let remnants = inv.orphans.filter { eligible($0.url) }
-        let groups = [caches.count, builds.count, remnants.count].filter { $0 > 0 }
-        let total = caches.reduce(Int64(0)) { $0 + $1.size } + builds.reduce(Int64(0)) { $0 + $1.size } + remnants.reduce(Int64(0)) { $0 + $1.size }
+        let files = inv.largeFiles.filter { eligible($0.url) }
+        let groups = [caches.count, builds.count, remnants.count, files.count].filter { $0 > 0 }
+        let total = caches.reduce(Int64(0)) { $0 + $1.size } + builds.reduce(Int64(0)) { $0 + $1.size } + remnants.reduce(Int64(0)) { $0 + $1.size } + files.reduce(Int64(0)) { $0 + $1.size }
         if !picks.paths.isEmpty {
             HStack {
                 if groups.count != 1 || groups.first != picks.paths.count {
@@ -23,10 +25,11 @@ struct CleaningDesk: View {
                 } else if Self.overlaps(picks.paths) {
                     Text("所选目录重叠，请取消其中一项")
                 } else {
-                    Text("已选 \(picks.paths.count) 项 · \(humanSize(total))")
+                    Text("已选 \(picks.paths.count) 项 · 预计可释放 \(humanSize(total))").bold()
                     Button("批量预览") {
                         if !builds.isEmpty { projects(builds) }
                         else if !remnants.isEmpty { leftovers(remnants) }
+                        else if !files.isEmpty { large(files) }
                         else { cache(caches) }
                         picks.paths.removeAll()
                     }.disabled(busy || inv.scanning || (!remnants.isEmpty && inv.apps.isEmpty))
@@ -43,13 +46,20 @@ struct CleaningDesk: View {
     }
     let projects: ([ProjectArtifactItem]) -> Void
     let leftovers: ([OrphanItem]) -> Void
+    let large: ([LargeFileItem]) -> Void
+    let consumePrefill: () -> Void
 
     private var busy: Bool { inv.scanning || inv.scanningDevCaches || inv.scanningProjects || inv.scanningOrphans }
-    private func scan() {
+    private func scan(force: Bool = true) {
         picks.paths.removeAll()
-        inv.scanDevCaches()
-        if !inv.scanningProjects { inv.scanProjectArtifacts() }
+        inv.scanDevCaches(force: force)
+        if !inv.scanningProjects { inv.scanProjectArtifacts(force: force) }
         if !inv.scanning && !inv.apps.isEmpty { inv.scanOrphans() }
+        if inv.largeFiles.isEmpty { inv.scanLargeFiles() }
+        if !prefill.isEmpty {
+            picks.paths = prefill
+            consumePrefill()
+        }
     }
 
     var body: some View {
@@ -59,22 +69,25 @@ struct CleaningDesk: View {
         let cacheTotal = safeCaches.reduce(Int64(0)) { $0 + $1.size }
         let buildTotal = sortedBuilds.reduce(Int64(0)) { $0 + $1.size }
         let orphanTotal = sortedOrphans.reduce(Int64(0)) { $0 + $1.size }
+        let sortedLarge = inv.largeFiles.sorted { $0.size > $1.size }
+        let largeTotal = sortedLarge.reduce(Int64(0)) { $0 + $1.size }
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("智能清理中心", systemImage: "sparkles").font(.system(size: 20, weight: .bold)).foregroundStyle(T.text1)
-                    Text("同类项目可多选。先预览影响，再移到废纸篓，清空废纸篓后才释放磁盘空间。")
+                    Text("同类项目可多选。依赖可能需要重新下载，残留可能包含个人数据。预览确认后移到废纸篓。" + ProductLimits.trashNotFreed)
                         .font(T.Font.caption).foregroundStyle(T.text2)
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button("重新扫描", action: scan).buttonStyle(GhostButtonStyle()).disabled(busy)
+                Button("重新扫描") { scan() }.buttonStyle(GhostButtonStyle()).disabled(busy)
             }
 
             HStack(spacing: 10) {
                 cleanSummaryCard("可清开发缓存", humanSize(cacheTotal), "\(safeCaches.count) 项安全候选", "archivebox", T.green)
                 cleanSummaryCard("项目依赖与构建", humanSize(buildTotal), "\(sortedBuilds.count) 项可重建", "shippingbox", T.blue)
                 cleanSummaryCard("疑似卸载残留", humanSize(orphanTotal), inv.apps.isEmpty ? "等待应用清单" : "\(sortedOrphans.count) 项待核对", "trash.slash", T.amber)
+                cleanSummaryCard("大文件", humanSize(largeTotal), "\(sortedLarge.count) 项待核对", "doc", T.purple)
             }
 
             batch
@@ -98,6 +111,11 @@ struct CleaningDesk: View {
                         }
                     }
                 }
+                Section("大文件 · 请确认后再移动") {
+                    ForEach(sortedLarge) { item in
+                        row(item.name, item.url, item.size, item.folder) { large([item]) }
+                    }
+                }
             }
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
@@ -108,7 +126,7 @@ struct CleaningDesk: View {
         .padding(T.Space.page)
         .background(T.canvas)
         .onChange(of: query) { picks.paths.removeAll() }
-        .onAppear(perform: scan)
+        .onAppear { scan(force: false) }
         .onChange(of: refresh) { scan() }
     }
 
@@ -162,7 +180,7 @@ struct ProjectCosts: View {
                 HStack {
                     Label("项目 AI 用量", systemImage: "chart.bar.fill").font(.headline)
                     Spacer()
-                    Button(store.scanning ? "扫描中…" : "扫描用量") { store.loadTools() }.disabled(store.scanning)
+                    Button(store.scanning ? "扫描中…" : "扫描用量") { store.ensureLoaded(); store.loadTools() }.disabled(store.scanning)
                 }
                 Picker("周期", selection: $state.period) {
                     ForEach(TokenLedger.Period.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -183,11 +201,12 @@ struct ProjectCosts: View {
                     Text("API 等价估算 " + quote.amount + String(format:" · 覆盖 %.1f%%", summary.coverage * 100))
                     Button("查看项目 Token 用量") { openUsage(state.period) }
                 } else {
-                    Text(store.includeTools ? "暂无匹配的项目记录" : "扫描本机用量以查看项目成本")
+                    Text(store.includeTools ? ProjectUsageHint.missingLogs(files: store.ledger?.files ?? [:]) : "正在读取本机用量以显示项目成本")
                 }
-                Text("仅按工作目录归属，估算不代表实际账单。").font(.caption).foregroundStyle(.secondary)
+                Text("仅按工作目录归属。" + ProductLimits.estimateNotBill).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .onAppear { store.ensureLoaded() }
         .onReceive(store.$ledger) { _ in state.revision += 1 }
         .onReceive(store.$prices) { _ in state.revision += 1 }
         .task(id: "\(state.revision)-\(state.period.rawValue)") {

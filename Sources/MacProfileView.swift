@@ -8,17 +8,30 @@ extension ContentView {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Header
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("本机透视")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(T.text1)
-                        Text("硬件档案与本地推理评估")
-                            .font(T.Font.bodyMedium)
-                            .foregroundStyle(T.text2)
-                    }
+                machineIdentity(p, memory:memGB)
+                ProfileActions(
+                    fullAccess: inv.fullDiskAccess, available: inv.disk.available, total: inv.disk.total,
+                    swap: monitor.swapUsed,
+                    reclaim: inv.orphans.reduce(Int64(0)) { $0 + $1.size } + inv.projectArtifacts.reduce(Int64(0)) { $0 + $1.size },
+                    ports: inv.ports.filter { $0.kind != .system }.count,
+                    privacy: ui.overviewPrivacy
+                ) { page in
+                    if page == .processes { ui.trainingMode = false }
+                    if page == .mac { ui.fdaBannerDismissed = false; navigate(.overview) }
+                    else { navigate(page) }
+                }
+
+                HStack {
+                    Picker("本机视图",selection:$ui.machineTab) {
+                        Text("硬件概览").tag(0)
+                        Text("AI 开发能力").tag(1)
+                        Text("显示与连接").tag(2)
+                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:390)
                     Spacer()
+                    if inv.scanningHardware || inv.loadingMacProfile {
+                        ProgressView().controlSize(.small)
+                        Text("读取硬件中").foregroundStyle(T.text2)
+                    }
                     Button {
                         let md = p.markdownReport(hardware:inv.hardware,
                             disk: inv.disk,
@@ -32,7 +45,7 @@ extension ContentView {
                     } label: {
                         Label("复制配置报告", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(PrimaryButtonStyle()).disabled(inv.loadingMacProfile || inv.scanningHardware)
+                    .buttonStyle(GhostButtonStyle()).disabled(inv.loadingMacProfile || inv.scanningHardware)
 
                     Button { inv.loadMacProfile() } label: {
                         Image(systemName: "arrow.clockwise").font(T.Font.caption.weight(.medium))
@@ -42,57 +55,6 @@ extension ContentView {
                     .help("重新读取本机信息")
                 }
 
-                // Urgent real-time alert banner (only shown when action is actually needed)
-                let swapHigh = monitor.swapUsed > 4 * 1024 * 1024 * 1024
-                let diskLow = inv.disk.total > 0 && Double(inv.disk.available) / Double(inv.disk.total) < 0.18
-                if swapHigh || diskLow {
-                    SurfaceCard(padding: 13, tint: swapHigh ? T.red : T.amber) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 15))
-                                .foregroundStyle(swapHigh ? T.red : T.amber)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(swapHigh
-                                     ? "Swap 已占用 \(humanSize(monitor.swapUsed))，建议检查内存压力"
-                                     : "Macintosh HD 可用空间偏低（\(humanSize(inv.disk.available))）")
-                                    .font(T.Font.cardTitle).foregroundStyle(T.text1)
-                                Text(swapHigh
-                                     ? "在运行状态中查看高内存进程和当前负载。"
-                                     : "建议保留 15%–20% 可用空间以维持 APFS 与 SSD 最佳性能。")
-                                    .font(T.Font.caption).foregroundStyle(T.text2)
-                            }
-                            Spacer()
-                            if swapHigh {
-                                Button("查看内存与进程") {
-                                    ui.trainingMode = false
-                                    ui.viewMode = .live
-                                }
-                                .buttonStyle(PrimaryButtonStyle(tint: T.red))
-                            }
-                            if diskLow {
-                                Button("查看磁盘占用") { ui.viewMode = .overview }
-                                    .buttonStyle(GhostButtonStyle())
-                            }
-                        }
-                    }
-                }
-
-                // Proactive AI-developer insights strip (connects the 5 core MacLens questions)
-                macInsightsStrip
-
-                machineIdentity(p, memory:memGB)
-                HStack {
-                    Picker("本机视图",selection:$ui.machineTab) {
-                        Text("硬件概览").tag(0)
-                        Text("AI 开发能力").tag(1)
-                        Text("显示与连接").tag(2)
-                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:390)
-                    Spacer()
-                    if inv.scanningHardware || inv.loadingMacProfile {
-                        ProgressView().controlSize(.small)
-                        Text("读取硬件中").foregroundStyle(T.text2)
-                    }
-                }
                 if ui.machineTab == 1 {
                     MacInferenceView(monitor:monitor)
                     HStack {
@@ -200,7 +162,7 @@ extension ContentView {
                             Spacer()
                             let installedCount = p.devTools.filter { $0.installed }.count
                             Text("已检测到 \(installedCount) / \(p.devTools.count) 项")
-                                .font(T.Font.caption).foregroundStyle(T.text3)
+                                .font(T.Font.caption).foregroundStyle(T.text2)
                         }
 
                         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10),
@@ -210,11 +172,11 @@ extension ContentView {
                                 HStack(spacing: 10) {
                                     Image(systemName: tool.installed ? "checkmark.circle.fill" : "minus.circle")
                                         .font(T.Font.body)
-                                        .foregroundStyle(tool.installed ? T.green : T.text3)
+                                        .foregroundStyle(tool.installed ? T.green : T.text2)
                                     VStack(alignment: .leading, spacing: 1.5) {
                                         Text(tool.name)
                                             .font(T.Font.bodyMedium.weight(.semibold))
-                                            .foregroundStyle(tool.installed ? T.text1 : T.text3)
+                                            .foregroundStyle(tool.installed ? T.text1 : T.text2)
                                         Text(tool.detail)
                                             .font(T.Font.micro)
                                             .foregroundStyle(T.text2)
@@ -229,7 +191,7 @@ extension ContentView {
                                         } label: {
                                             Image(systemName: "doc.on.doc")
                                                 .font(T.Font.micro)
-                                                .foregroundStyle(T.text3)
+                                                .foregroundStyle(T.text2)
                                         }
                                         .buttonStyle(.plain)
                                         .help("复制路径 \(tool.path)")
@@ -246,10 +208,10 @@ extension ContentView {
                 }
                 }
             }
-            .padding(22)
+            .padding(T.Space.page)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(T.bgBase)
+        .background(T.canvas)
     }
 
     private func machineIdentity(_ p:MacProfile,memory:Int) -> some View {
@@ -315,58 +277,6 @@ extension ContentView {
         }
     }
 
-    @ViewBuilder private var macInsightsStrip: some View {
-        let cards: [(id: String, icon: String, color: Color, title: String, detail: String, page: LensPage)] = {
-            let lowCodex = QuotaState.shared.quota?.windows.first { $0.usedPercent >= 80 && ($0.resetsAt ?? .infinity) > Date().timeIntervalSince1970 }
-            let devPorts = inv.ports.filter { $0.kind != .system }.count
-            let reclaimBytes = inv.orphans.reduce(Int64(0)) { $0 + $1.size } + inv.projectArtifacts.reduce(Int64(0)) { $0 + $1.size }
-            let todayTokens = TokenStore.shared.today
-
-            var list: [(id: String, icon: String, color: Color, title: String, detail: String, page: LensPage)] = []
-            if let low = lowCodex {
-                list.append(("quota", "gauge.with.dots.needle.50percent", low.usedPercent >= 90 ? T.red : T.amber,
-                             "Codex \(low.title)剩余 \(Int(max(0, 100 - low.usedPercent)))%", "点击查看订阅额度与重置时间", .usage))
-            } else if todayTokens > 0 {
-                list.append(("tokens", "chart.bar.fill", T.blue,
-                             "今日 Token · \(TokenNotation.compact.display(todayTokens))", "跨工具本机用量与成本估算", .usage))
-            }
-            if devPorts > 0 {
-                list.append(("ports", "network", T.teal,
-                             "\(devPorts) 个本地开发/AI 服务监听中", "查看监听端口、CPU 与关联项目", .services))
-            }
-            if reclaimBytes >= 1_000_000_000 {
-                list.append(("space", "internaldrive", T.amber,
-                             "发现 \(humanSize(reclaimBytes)) 可审阅空间", "含卸载残留与项目依赖缓存", .overview))
-            }
-            return list
-        }()
-
-        if !cards.isEmpty {
-            HStack(spacing: 12) {
-                ForEach(cards, id: \.id) { card in
-                    Button { navigate(card.page) } label: {
-                        SurfaceCard(padding: T.Space.compactCard) {
-                            HStack(spacing: 10) {
-                                Image(systemName: card.icon)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(card.color)
-                                    .frame(width: 28, height: 28)
-                                    .background(card.color.opacity(0.12), in: RoundedRectangle(cornerRadius: T.Radius.control, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(card.title).font(T.Font.bodyMedium).foregroundStyle(T.text1).lineLimit(1)
-                                    Text(card.detail).font(T.Font.caption).foregroundStyle(T.text2).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right").font(T.Font.micro.weight(.semibold)).foregroundStyle(T.text3)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
     private func cardHeader(_ icon: String, _ tint: Color, _ title: String) -> some View {
         HStack(spacing: 7) {
             Image(systemName: icon)
@@ -384,7 +294,7 @@ extension ContentView {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(k)
                 .font(T.Font.caption)
-                .foregroundStyle(T.text3)
+                .foregroundStyle(T.text2)
                 .frame(width: 82, alignment: .leading)
             Text(v)
                 .font(T.Font.bodyMedium)
@@ -392,6 +302,76 @@ extension ContentView {
                 .textSelection(.enabled)
                 .fixedSize(horizontal:false,vertical:true)
             Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct ProfileActions: View {
+    @ObservedObject private var usage = TokenStore.shared
+    @ObservedObject private var quota = QuotaState.shared
+    let fullAccess: Bool
+    let available: Int64
+    let total: Int64
+    let swap: Int64
+    let reclaim: Int64
+    let ports: Int
+    let privacy: Bool
+    let open: (LensPage) -> Void
+
+    private func icon(for id: String) -> String {
+        switch id {
+        case "ports": return "network"
+        case "space": return "internaldrive"
+        case "fda": return "lock.shield"
+        default: return "chart.bar.fill"
+        }
+    }
+
+    private var actions: [TodayTodo] {
+        let low = privacy ? nil : quota.quota?.windows.first {
+            $0.usedPercent >= 80 && ($0.resetsAt ?? .infinity) > Date().timeIntervalSince1970
+        }
+        var tasks = TodayTodos.items(fullDiskAccess: fullAccess, usageLoaded: usage.ledger != nil,
+            diskAvailable: available, diskTotal: total, swapUsed: swap, reclaimBytes: reclaim,
+            quotaLow: !privacy && quota.low && low == nil)
+        if usage.ledger != nil {
+            tasks.insert(TodayTodo(id: "tokens", title: "今日 Token",
+                detail: TokenNotation.compact.display(usage.today), page: .usage), at: 0)
+        }
+        if let low {
+            tasks.append(TodayTodo(id: "quota", title: "Codex " + low.title,
+                detail: "剩余 " + String(Int(max(0, 100 - low.usedPercent))) + "% · 查看重置时间", page: .usage))
+        }
+        if ports > 0 {
+            tasks.append(TodayTodo(id: "ports", title: "开发与 AI 服务",
+                detail: String(ports) + " 个监听端口", page: .services))
+        }
+        return tasks
+    }
+
+    var body: some View {
+        let items = actions
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: T.Space.section)], spacing: T.Space.section) {
+            ForEach(items, id: \.id) { item in
+                let warning = ["disk", "swap", "quota"].contains(item.id)
+                Button { open(item.page) } label: {
+                    SurfaceCard(padding: T.Space.compactCard) {
+                        HStack(spacing: 10) {
+                            Image(systemName: warning ? "exclamationmark.triangle.fill" : icon(for: item.id))
+                                .foregroundStyle(warning ? T.amber : T.blue)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title).font(T.Font.bodyMedium)
+                                Text(item.detail)
+                                    .font(item.id == "tokens" ? .title3.bold() : T.Font.caption)
+                                    .foregroundStyle(item.id == "tokens" ? T.blue : T.text2)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(T.Font.micro).foregroundStyle(T.text2)
+                        }.frame(minHeight: 46)
+                    }
+                }.buttonStyle(.plain).help(item.detail)
+            }
         }
     }
 }

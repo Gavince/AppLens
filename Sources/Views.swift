@@ -72,7 +72,7 @@ struct ToastMessage: Identifiable, Equatable {
 final class UIState: ObservableObject {
     @Published var selection: String?
     @Published var machineTab = 0
-    @Published var overviewPrivacy = false
+    @Published var overviewPrivacy = UserDefaults.standard.bool(forKey: "overviewPrivacyDefault")
     @Published var usagePage: LensPage = .usage
     @Published var usageProject: String?
     @Published var query: String = ""
@@ -102,6 +102,7 @@ final class UIState: ObservableObject {
     @Published var frozenProcessOrder = [String:Int]()
     @Published var hovered: String?
     // view & filters
+    var didRestoreNavigation = false
     @Published var viewMode: ViewMode = .macInfo
     @Published var bucketFilter: UsageBucket? = nil
     @Published var treemapPage: Int = 0
@@ -132,6 +133,7 @@ final class UIState: ObservableObject {
     @Published var individualProcesses = false
     @Published var liveFilter: LiveFilter = .all
     @Published var trainingMode: Bool = false
+    @Published var trainingModeUserDisabled = false
     @Published var showProcessPicker = false
     @Published var processPickerQuery = ""
     // context inspector selections
@@ -151,6 +153,10 @@ final class UIState: ObservableObject {
     @Published var batchWithLeftovers = true
     @Published var confirmBatch = false
     @Published var fdaBannerDismissed = false
+    @Published var showFirstRun = false
+    @Published var cleanPrefill = Set<String>()
+    @Published var pendingUninstallRecheck = false
+    var orphanIDsBeforeUninstall = Set<String>()
 }
 
 struct ContentView: View {
@@ -167,7 +173,9 @@ struct ContentView: View {
     @AppStorage("monitorInterval") var monitorInterval = 2.5
     @AppStorage("suggestionStaleDays") var suggestionStaleDays = 90
     @AppStorage("suggestionMinMB") var suggestionMinMB = 300
+    @AppStorage("appLanguage") var appLanguage = AppLanguage.zh.rawValue
     @SceneStorage("subpage") var storedPage = ""
+    var language: AppLanguage { AppLanguage(rawValue: appLanguage) ?? .zh }
     @SceneStorage("viewMode") var storedMode = ViewMode.macInfo.rawValue
 
     init(inventory: Inventory = Inventory()) {
@@ -322,7 +330,7 @@ struct ContentView: View {
             case .duplicates: diskExplorerArea(compare: true)
             case .storageDev: developerStorage
             case .smartClean:
-                CleaningDesk(inv: inv, query: ui.query, refresh: ui.deskRevision, cache: previewDevCacheBatch, projects: previewProjectsCleanup, leftovers: previewOrphanCleanup)
+                CleaningDesk(inv: inv, query: ui.query, refresh: ui.deskRevision, prefill: ui.cleanPrefill, cache: previewDevCacheBatch, projects: previewProjectsCleanup, leftovers: previewOrphanCleanup, large: previewLargeFilesCleanup, consumePrefill: { ui.cleanPrefill = [] })
             case .overview:   dashboardArea
             case .map:        treemapArea
             case .list:       listArea
@@ -376,12 +384,8 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 if currentSection == .storage {
-                    HStack {
-                        Spacer()
-                        pageNavigation
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    storageNavigation
+                        .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(LensChrome(fallback:T.cardFill.opacity(0.75)))
                     Divider()
                 }
@@ -401,7 +405,7 @@ struct ContentView: View {
             .animation(.snappy(duration: 0.22), value: shouldShowRail)
             .toolbar { toolbar }
             .searchable(text: currentSection == .usage && ui.overviewPrivacy ? .constant("") : $ui.query, placement: .toolbar, prompt: searchPrompt)
-            .navigationTitle(currentSection.rawValue)
+            .navigationTitle(language.title(currentSection))
         }
         .frame(minWidth: 1000, minHeight: 680)
         .onKeyPress(.escape) { handleEscape() }
@@ -418,6 +422,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $appUpdater.showSheet) {
             AppUpdateSheet { appUpdater.showSheet = false }
+        }
+        .sheet(isPresented: $ui.showFirstRun) {
+            FirstRunSheet(inv: inv, store: .shared, language: language) { ui.showFirstRun = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: .macLensNavigate)) { note in
             if let page = note.object as? LensPage { navigate(page) }
@@ -515,27 +522,41 @@ struct ContentView: View {
         func body(content base: Content) -> some View {
             base
                 .onAppear {
-                    if let page = LensPage(rawValue: content.storedPage), page.mode.rawValue == content.storedMode {
-                        content.navigate(page)
-                    } else if let mode = ViewMode(rawValue: content.storedMode) { content.ui.viewMode = mode }
+                    // Reappearing after navigation must not replay an older saved page.
+                    if !content.ui.didRestoreNavigation {
+                        content.ui.didRestoreNavigation = true
+                        if let page = LensPage(rawValue: content.storedPage), page.mode.rawValue == content.storedMode {
+                            content.navigate(page)
+                        } else if let mode = ViewMode(rawValue: content.storedMode) { content.ui.viewMode = mode }
+                    }
                     content.applyMenuDestination()
-                    if content.ui.viewMode != .list && (content.inv.apps.isEmpty || content.currentSection == .storage) {
-                        content.inv.scan(includeSpaceSources: content.currentSection == .storage)
+                    if [.macInfo, .usage, .workspace].contains(content.ui.viewMode) {
+                        TokenStore.shared.ensureLoaded()
+                    }
+                    if FirstRun.shouldShow() { content.ui.showFirstRun = true }
+                    if content.currentSection == .storage || content.ui.viewMode == .orphans {
+                        content.inv.scan(includeSpaceSources: content.currentSection == .storage, incremental: true)
+                    } else if content.ui.viewMode != .list {
+                        content.inv.scheduleInitialInventory()
                     }
                     if content.ui.viewMode == .list { content.inv.enableSoftwareDiscovery() }
                     content.inv.scanLaunchItems()
                     if content.ui.viewMode == .macInfo { content.inv.loadMacProfile() }
                     content.monitor.setTrainingMonitoring(content.ui.trainingMode)
-                    if content.ui.viewMode == .live {
-                        content.monitor.start()
-                    } else {
-                        content.monitor.tick()
-                    }
+                    content.monitor.tick()
+                    content.applyTrainingAutoEnable()
+                    content.syncLiveSampling()
                 }
                 .onChange(of: content.inv.scanning) { _, active in
-                    if !active && content.ui.viewMode == .overview && content.inv.spaceCoverage.isEmpty && !content.inv.scanningProjects {
-                        content.inv.scanSpaceSources()
+                    if !active && !content.inv.scanMeter.cancelled && content.ui.viewMode == .overview {
+                        content.inv.loadMissingSpaceSources()
                     }
+                    if !active && content.ui.pendingUninstallRecheck {
+                        content.inv.scanOrphans()
+                    }
+                }
+                .onChange(of: content.inv.scanningOrphans) { _, active in
+                    if !active { content.finishUninstallRecheckIfNeeded() }
                 }
                 .onChange(of: content.currentPage) { _, page in content.storedPage = page.rawValue }
                 .onChange(of: content.development.extra) {
@@ -543,6 +564,19 @@ struct ContentView: View {
                 }
                 .onChange(of: content.ui.trainingMode) {
                     content.monitor.setTrainingMonitoring(content.ui.trainingMode)
+                    content.syncLiveSampling()
+                }
+                .onChange(of: content.monitor.computeProcesses) { _, _ in
+                    content.applyTrainingAutoEnable()
+                }
+                .onChange(of: content.monitor.gpu.deviceUtilization) { _, _ in
+                    content.applyTrainingAutoEnable()
+                }
+                .onReceive(Timer.publish(every: 20, tolerance: 2, on: .main, in: .common).autoconnect()) { _ in
+                    if !TrainingDetect.shouldKeepSampling(livePage: content.ui.viewMode == .live,
+                                                          trainingMode: content.ui.trainingMode) {
+                        content.monitor.tick()
+                    }
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
                     content.inv.refreshSoftwareRunningPaths()
@@ -555,18 +589,20 @@ struct ContentView: View {
                     if content.ui.viewMode == .orphans { content.inv.scanOrphans() }
                 }
                 .onChange(of: content.ui.viewMode) { _, mode in
-                    if mode == .overview && !content.inv.scanning && content.inv.spaceCoverage.isEmpty {
-                        content.inv.scan(includeSpaceSources: true)
+                    if [.overview, .map, .smartClean, .storageDev].contains(mode) && !content.inv.scanning && content.inv.inventoryNeedsRefresh {
+                        content.inv.scan(includeSpaceSources: true, incremental: true)
                     }
                     if mode == .list { content.inv.enableSoftwareDiscovery() }
                     if mode == .orphans && content.inv.orphans.isEmpty { content.inv.scanOrphans() }
                     if mode == .largeFiles && content.inv.largeFiles.isEmpty { content.inv.scanLargeFiles() }
                     if mode == .projects && content.inv.projectArtifacts.isEmpty { content.inv.scanProjectArtifacts() }
                     if mode == .models && content.inv.localModels.isEmpty { content.inv.scanLocalModels() }
+                    if mode == .workspace || mode == .usage || mode == .macInfo { TokenStore.shared.ensureLoaded() }
+                    if mode == .smartClean && content.inv.largeFiles.isEmpty { content.inv.scanLargeFiles() }
                     if mode == .launch { content.inv.scanLaunchItems() }
                     if mode == .ports { content.inv.scanPorts() }
                     if mode == .macInfo && content.inv.macProfile.devTools.isEmpty { content.inv.loadMacProfile() }
-                    if mode == .live { content.monitor.start() } else { content.monitor.stop() }
+                    content.syncLiveSampling()
                     if mode != .map {
                         content.ui.treemapPage = 0
                         content.ui.focusedAppID = nil
@@ -585,9 +621,8 @@ struct ContentView: View {
                         content.ui.selection = only
                     }
                 }
-                .onChange(of: content.monitorInterval) { _, interval in
-                    content.monitor.updateInterval(interval)
-                }
+                .onChange(of: content.monitorInterval) { content.syncLiveSampling() }
+                .onChange(of: content.monitor.watchedProcess?.identity) { content.syncLiveSampling() }
                 .onChange(of: content.ui.query) { _, q in
                     content.ui.treemapPage = 0
                     if !q.isEmpty && (content.ui.viewMode == .overview || content.ui.viewMode == .macInfo) {
@@ -704,11 +739,7 @@ struct ContentView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             if inv.scanning {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("\(inv.scannedApps)/\(max(inv.totalApps, 1))")
-                        .font(T.Font.micro).foregroundStyle(.secondary)
-                }
+                ToolbarScanProgress(meter: inv.scanMeter)
             }
         }
         ToolbarItem(placement: .principal) {
@@ -729,11 +760,11 @@ struct ContentView: View {
                 if ui.viewMode == .usage {
                     let store = TokenStore.shared
                     if store.ledger == nil { store.loadTools() } else { store.scan() }
-                    Task { await ResetWatch.shared.refresh(force: true) }
                     return
                 }
                 if ui.viewMode == .live { monitor.tick(); return }
                 if ui.viewMode == .development { development.refresh(); return }
+                if ui.viewMode == .overview { development.refresh() }
                 inv.scan(includeSpaceSources: true)
                 inv.scanLaunchItems()
             } label: {
@@ -756,15 +787,7 @@ struct ContentView: View {
     }
 
     var scanningPlaceholder: some View {
-        ContentUnavailableView {
-            Label("正在读取 App", systemImage: "hourglass")
-            ProgressView(value: inv.progress)
-                .progressViewStyle(.linear)
-                .frame(width: 220)
-                .padding(.top, 4)
-        } description: {
-            Text("\(inv.status) · \(inv.scannedApps)/\(max(inv.totalApps, 1)) 个 · 已用 \(String(format: "%.1f", inv.elapsed)) 秒")
-        }
+        ScanningPlaceholder(meter: inv.scanMeter)
     }
 
     func showToast(_ message: String, showTrashButton: Bool = false, isWarning: Bool = false,
@@ -820,7 +843,7 @@ struct ContentView: View {
             if inv.cleanupRecords.isEmpty {
                 ContentUnavailableView("暂无清理记录",
                                        systemImage: "clock.badge.checkmark",
-                                       description: Text("你通过应用透视移入废纸篓的记录会保存在这里"))
+                                       description: Text("你通过 MacLens 移入废纸篓的记录会保存在这里"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(inv.cleanupRecords) { rec in
@@ -889,7 +912,7 @@ struct ContentView: View {
         let res = Trash.moveToTrash(items)
         showCleanupResult(res, title: "清理「\(app.name)」缓存")
         ui.pendingCacheApp = nil
-        inv.scan()
+        inv.refreshAfterCacheCleanup(res)
     }
 
     func performResetApp(_ app: AppInfo) {
@@ -907,7 +930,7 @@ struct ContentView: View {
         let items = inv.apps.flatMap { $0.cacheLeftovers }.map { ($0.url, $0.size) }
         let res = Trash.moveToTrash(items)
         showCleanupResult(res, title: "清理应用缓存")
-        inv.scan()
+        inv.refreshAfterCacheCleanup(res)
     }
 
     func softwareDataToRemove(_ app: AppInfo, onlyChecked: Bool) -> [Leftover] {
@@ -943,6 +966,7 @@ struct ContentView: View {
             self.showCleanupResult(result, title: "批量移除应用")
             self.ui.selected.removeAll()
             self.ui.checked.removeAll()
+            self.beginUninstallRecheck()
             self.inv.scan()
         }
     }
@@ -959,6 +983,7 @@ struct ContentView: View {
             self.ui.selection = nil
             self.ui.checked.removeAll()
             self.ui.pending = nil
+            self.beginUninstallRecheck()
             self.inv.scan()
             self.inv.scanLaunchItems()
         }
@@ -977,6 +1002,79 @@ struct ContentView: View {
         return appResult.combined(with: Trash.moveToTrash(associated))
     }
 
+    func beginUninstallRecheck() {
+        ui.orphanIDsBeforeUninstall = Set(inv.orphans.map(\.id))
+        ui.pendingUninstallRecheck = true
+    }
+
+    func finishUninstallRecheckIfNeeded() {
+        guard ui.pendingUninstallRecheck, !inv.scanningOrphans else { return }
+        ui.pendingUninstallRecheck = false
+        let fresh = inv.orphans.filter { !ui.orphanIDsBeforeUninstall.contains($0.id) }
+        let bytes = fresh.reduce(Int64(0)) { $0 + $1.size }
+        showToast(UninstallRecheck.message(leftoverCount: fresh.count, leftoverBytes: bytes),
+                  isWarning: !fresh.isEmpty)
+        if !fresh.isEmpty { navigate(.orphans) }
+    }
+
+    func sendToSmartClean(_ paths: [String]) {
+        ui.cleanPrefill = Set(paths)
+        navigate(.smartClean)
+    }
+
+    func applyTrainingAutoEnable() {
+        let detected = TrainingDetect.shouldStart(
+            compute: monitor.computeProcesses,
+            gpuUtilization: monitor.gpu.deviceUtilization,
+            gpuAvailable: monitor.gpu.available
+        )
+        if !detected { ui.trainingModeUserDisabled = false }
+        if TrainingDetect.shouldAutoEnable(detected: detected,
+                                           userDisabled: ui.trainingModeUserDisabled,
+                                           currentlyOn: ui.trainingMode) {
+            ui.trainingMode = true
+        }
+    }
+
+    func syncLiveSampling() {
+        if TrainingDetect.shouldKeepSampling(livePage: ui.viewMode == .live, trainingMode: ui.trainingMode) {
+            monitor.start()
+            // Keep the configured cadence for a pinned process and the live view.
+            let background = ui.viewMode != .live && monitor.watchedProcess == nil
+            monitor.updateInterval(background ? max(10, monitorInterval) : monitorInterval)
+        } else if monitor.active {
+            monitor.stop()
+        }
+    }
+
+}
+
+private struct ToolbarScanProgress: View {
+    @ObservedObject var meter: ScanMeter
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("\(meter.scannedApps)/\(max(meter.totalApps, 1))")
+                .font(T.Font.micro).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ScanningPlaceholder: View {
+    @ObservedObject var meter: ScanMeter
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("正在读取 App", systemImage: "hourglass")
+            ProgressView(value: meter.progress)
+                .progressViewStyle(.linear)
+                .frame(width: 220)
+                .padding(.top, 4)
+        } description: {
+            Text("\(meter.status) · \(meter.scannedApps)/\(max(meter.totalApps, 1)) 个 · 已用 \(String(format: "%.1f", meter.elapsed)) 秒")
+        }
+    }
 }
 
 struct ContentView_Previews: PreviewProvider {

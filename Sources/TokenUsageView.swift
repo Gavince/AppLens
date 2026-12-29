@@ -3,7 +3,24 @@ import SwiftUI
 final class TokenStore: ObservableObject {
     static let shared = TokenStore()
     @Published var vendor = VendorAccount.deepseek
-    @Published private(set) var ledger: TokenLedger?
+    @Published private(set) var ledger: TokenLedger? {
+        didSet { recentSnapshots.removeAll() }
+    }
+    // Keep only two common period views, scoped to the current ledger and minute.
+    private var recentSnapshots: [(minute: Int, snapshot: UsageSnapshot)] = []
+    @MainActor func cachedSnapshot(_ key: UsageSnapshot.Key, now: Date) -> UsageSnapshot? {
+        let minute = Int(now.timeIntervalSince1970 / 60)
+        return recentSnapshots.first { $0.minute == minute && $0.snapshot.key == key }?.snapshot
+    }
+    @MainActor func remember(_ result: UsageSnapshot, now: Date) {
+        let key = result.key
+        guard key.revision != nil, key.revision == ledger?.updated, key.overview,
+              key.query.isEmpty, key.project == nil, key.from == nil else { return }
+        let minute = Int(now.timeIntervalSince1970 / 60)
+        recentSnapshots.removeAll { $0.minute != minute || $0.snapshot.key == key }
+        recentSnapshots.insert((minute, result), at: 0)
+        if recentSnapshots.count > 2 { recentSnapshots.removeLast() }
+    }
     @Published private(set) var scanning = false
     @Published var period = TokenLedger.Period.today
     @Published var rangeActive = false
@@ -53,6 +70,11 @@ final class TokenStore: ObservableObject {
     func loadTools() {
         includeTools = true
         scan()
+    }
+    func ensureLoaded() {
+        if UsageLoad.shouldAutoRead(hasLedger: ledger != nil, scanning: scanning) {
+            loadTools()
+        }
     }
     func scanForSpikeIfNeeded() {
         let defaults = UserDefaults.standard
@@ -168,6 +190,7 @@ struct UsagePanel: View {
     let navigate: (LensPage) -> Void
     var openRecap: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceTrendMotion
+    @AppStorage(ModelAward.preference) private var showAwards = true
     @AppStorage("tokenNotation") private var notation = TokenNotation.compact
     @AppStorage("codexQuotaEnabled") private var codexEnabled = false
     @AppStorage("harnessAccountEnabled") private var harnessEnabled = false
@@ -195,7 +218,10 @@ struct UsagePanel: View {
                 statistics
             }
         }
-        .onAppear { AccountSync.shared.refreshDue() }
+        .onAppear {
+            AccountSync.shared.refreshDue()
+            store.ensureLoaded()
+        }
         .onReceive(Timer.publish(every:60,on:.main,in:.common).autoconnect()) { _ in
             if page != .accounts && store.ledger != nil && NSApp.isActive { store.scan() }
         }
@@ -206,7 +232,7 @@ struct UsagePanel: View {
         let privacy = overviewPrivacy
         let key = UsageSnapshot.Key(revision:store.ledger?.updated,day:Calendar.current.startOfDay(for:now),
             period:store.period,from:store.rangeActive ? store.from : nil,to:store.rangeActive ? store.to : nil,
-            query:query,project:project,overview:page == .usage,group:store.overviewGroup,prices:store.prices)
+            query:query,project:project,overview:page == .usage,group:store.overviewGroup,modelAwards:models && showAwards && store.group != "模型系列",prices:store.prices)
         let snapshot = controls.snapshot?.key.sameFilters(as:key) == true ? controls.snapshot : nil
         let filtered = snapshot?.filtered ?? []
         let overview = snapshot?.info
@@ -260,22 +286,23 @@ struct UsagePanel: View {
             }.padding(.horizontal,T.Space.page).padding(.vertical,10)
                 .background(LensChrome(fallback:.clear))
             if models {
-                Picker("模型范围", selection:$store.group) {
+                HStack {
+                    Picker("模型范围", selection:$store.group) {
                     ForEach(["已用模型","模型系列"],id:\.self) { Text($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:380).padding(.bottom,10)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:380)
+                    if store.group != "模型系列" {
+                        Toggle("趣味称号", isOn:$showAwards).controlSize(.small)
+                            .help("至少两个已知模型各满一万 Token 才评选，悬停称号可查看依据")
+                    }
+                }.padding(.bottom,10)
             }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     if page == .usage {
-                        if !privacy {
-                            DisclosureGroup(isExpanded:$controls.quotas) {
-                                topMonitorRow.padding(.top,6)
-                                accountOverview
-                            } label: {
-                                Label("订阅额度、余额与重置预告",systemImage:"gauge.with.dots.needle.50percent").font(.callout.weight(.medium))
-                                QuotaPreview(codex:codexEnabled,agy:agyEnabled)
-                            }
+                        if !privacy, let ledger = store.ledger, ledger.errors > 0 || ledger.missingZstd {
+                            Label("部分用量日志未能读取，请查看数据来源详情", systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(T.amber)
                         }
                         if !privacy && !store.importStatus.isEmpty { Text(store.importStatus).font(.caption).foregroundStyle(T.text2) }
                         if let overview {
@@ -287,6 +314,15 @@ struct UsagePanel: View {
                                     .id("\(store.period)-\(store.rangeActive)-\(store.from)-\(store.to)-\(query)-\(project ?? "")").transition(.opacity) }
                             }.animation(reduceTrendMotion ? nil : .easeOut(duration:0.16),value:store.period)
                         }
+                        if !privacy {
+                            DisclosureGroup(isExpanded:$controls.quotas) {
+                                topMonitorRow.padding(.top,6)
+                                accountOverview
+                            } label: {
+                                Label("额度与重置预告",systemImage:"gauge.with.dots.needle.50percent").font(T.Font.cardTitle)
+                                QuotaPreview(codex:codexEnabled,agy:agyEnabled)
+                            }.padding(.vertical, 4)
+                        }
                     }
                     if store.ledger != nil && snapshot == nil {
                         ProgressView("正在汇总用量…")
@@ -295,7 +331,7 @@ struct UsagePanel: View {
                         if !privacy, let project { Text(project).font(.caption).textSelection(.enabled) }
                         if tools { toolDetails(ledger,events:filtered) }
                         else if filtered.isEmpty { Text("所选范围内没有匹配的用量记录").font(.headline) }
-                        else if models { ModelComparison(events:filtered,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
+                        else if models { ModelComparison(previous:snapshot.previousModels,night:snapshot.nightModels,events:filtered,family:store.group == "模型系列",store:store,privacy:privacy).id(privacy) }
                         else if !privacy { summary(snapshot) }
                         if page == .usage {
                             PeriodActivity(events:snapshot.activity,ledger:ledger,store:store,now:now)
@@ -317,10 +353,11 @@ struct UsagePanel: View {
                             Text("读取 Codex、Claude Code、DeepSeek Harness、Antigravity 和 Grok Build 的会话日志。首次使用请点击下方按钮。仅在内存中统计，不上传对话。读取失败时请检查对应日志的访问权限。")
                         } actions: {
                             Button("读取本机记录") { store.loadTools() }.buttonStyle(PrimaryButtonStyle())
+                            Text(ProductLimits.quotaVsTokens).font(.caption).foregroundStyle(T.text2)
                         }
                     }
                 }.padding(T.Space.page).frame(maxWidth:.infinity,alignment:.leading)
-            }.id(page)
+            }.background(T.canvas).id(page)
         }
         .onKeyPress(.escape) {
             guard page == .usage, controls.pinned != nil else { return .ignored }
@@ -336,6 +373,10 @@ struct UsagePanel: View {
         .task(id:key) {
             guard let ledger = store.ledger else { controls.snapshot = nil; return }
             guard controls.snapshot?.key != key else { return }
+            if let hit = store.cachedSnapshot(key, now: now) {
+                controls.snapshot = hit
+                return
+            }
             if controls.snapshot?.key.query != key.query && !key.query.isEmpty {
                 try? await Task.sleep(nanoseconds:150_000_000)
             }
@@ -353,6 +394,7 @@ struct UsagePanel: View {
                         controls.pinned = nil
                     }
                 }
+                if let result { store.remember(result, now: now) }
                 controls.snapshot = result
             }
         }
@@ -455,6 +497,9 @@ struct UsagePanel: View {
             if tool == .antigravity {
                 Text("合并桌面版和 CLI 的本机会话。缓存单独计入，输出已包含思考 Token。记录缺少工作目录，无法按项目归属。").font(.caption).foregroundStyle(T.text2)
             }
+            if tool == .grok {
+                Text("本机 Token 统计读取 Grok CLI 的 ~/.grok/sessions/**/usage.json，以及 Grok Build 桌面版写入 ~/.grok/agent-host-daemon/daemon.log 的逐轮 Token。每周订阅剩余额度可在「账户管理 → Grok Build」同步查看。").font(.caption).foregroundStyle(T.text2)
+            }
             if tool == .harness && ledger.missingZstd {
                 Text("未检测到 zstd。安装后刷新即可读取 .jsonl.zstd 文件。").foregroundStyle(T.amber)
             }
@@ -478,6 +523,10 @@ struct UsagePanel: View {
             if !overviewPrivacy { DisclosureGroup("本机日志位置") {
                 ForEach(tool.roots(home:FileManager.default.homeDirectoryForCurrentUser),id:\.path) { url in
                     Text(url.path).textSelection(.enabled).font(.caption)
+                }
+                if tool == .grok {
+                    Text(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok/agent-host-daemon/daemon.log").path)
+                        .textSelection(.enabled).font(.caption)
                 }
             } }
         }
@@ -671,19 +720,17 @@ private struct QuotaPreview: View {
                     } })
                 }
                 ForEach(OfficialReset.Person.watched,id:\.handle) { person in
-                    if watch.failures[person.handle] == nil {
-                        let status = OfficialReset.Forecast.status(watch.latest(person,now:clock.date),now:clock.date)
-                        switch status {
-                        case .timed(let date,let deadline):
-                            Text(person.product + " " + date.formatted(.dateTime.month().day().hour().minute()) + (deadline ? " 前重置" : " 左右重置")).foregroundStyle(.blue)
-                        case .pending: Text(person.product + " 已发预告").foregroundStyle(.blue)
-                        case .running: Text(person.product + " 正在重置").foregroundStyle(.purple)
-                        default: EmptyView()
-                        }
+                    let status = OfficialReset.Forecast.status(watch.latest(person,now:clock.date),now:clock.date)
+                    switch status {
+                    case .timed(let date,let deadline):
+                        Text(person.product + " " + date.formatted(.dateTime.month().day().hour().minute()) + (deadline ? " 前重置" : " 左右重置")).foregroundStyle(.blue)
+                    case .pending: Text(person.product + " 已发预告").foregroundStyle(.blue)
+                    case .running: Text(person.product + " 正在重置").foregroundStyle(.purple)
+                    default: EmptyView()
                     }
                 }
             }.font(.caption)
-        }.task { await watch.refreshIfDue() }
+        }
     }
 
     @ViewBuilder private func minimum(_ title:String,_ values:[(String,Double)]) -> some View {
@@ -748,5 +795,51 @@ struct UsageSources: View {
             }
             Button("清除内存统计") { store.clear() }.help("保留原始日志和自定义单价，停止自动刷新")
         }.font(.caption)
+    }
+}
+
+struct UsageCoverageCard: View {
+    @ObservedObject var store: TokenStore
+    @AppStorage("codexQuotaEnabled") private var codexEnabled = false
+    @AppStorage("harnessAccountEnabled") private var harnessEnabled = false
+    @AppStorage("agyEnabled") private var agyEnabled = false
+    @AppStorage("grokQuotaEnabled") private var grokEnabled = false
+    @AppStorage("claudeStatusEnabled") private var claudeEnabled = false
+
+    var body: some View {
+        let events = Dictionary(grouping: store.ledger?.events ?? [], by: \.tool).mapValues(\.count)
+        let rows = UsageCoverage.rows(
+            files: store.ledger?.files ?? [:],
+            eventsByTool: events,
+            includeTools: store.includeTools && store.ledger != nil,
+            quotaEnabled: [
+                "Codex": codexEnabled,
+                "Claude Code": claudeEnabled,
+                "DeepSeek Harness": harnessEnabled,
+                "Antigravity": agyEnabled,
+                "Grok Build": grokEnabled
+            ]
+        )
+        SurfaceCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("用量覆盖").font(.headline)
+                    Spacer()
+                    Button(store.ledger == nil || !store.includeTools ? "读取本机用量" : "刷新") {
+                        store.loadTools()
+                    }.disabled(store.scanning)
+                }
+                Text("全部本机记录 · 不受概览时间筛选影响").font(.caption).foregroundStyle(T.text2)
+                ForEach(rows, id: \.tool) { row in
+                    HStack(alignment: .top) {
+                        Text(row.tool).frame(width: 128, alignment: .leading)
+                        Text(row.detail)
+                            .foregroundStyle(row.status == .counted || row.status == .noProject ? T.text1 : T.text2)
+                        Spacer()
+                    }
+                    .font(.caption)
+                }
+            }
+        }
     }
 }

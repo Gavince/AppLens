@@ -21,7 +21,7 @@ enum LensSection: String, CaseIterable, Identifiable {
         case .mac: return [.mac]
         case .live: return [.processes,.services]
         case .usage: return [.usage,.tools,.modelUsage,.accounts]
-        case .storage: return [.overview,.smartClean,.folders,.map,.storageDev,.large,.duplicates]
+        case .storage: return StorageSection.allCases.flatMap(\.pages)
         case .software: return [.all,.apps,.downloads,.launch,.orphans]
         case .environment: return [.environment,.aiTools]
         case .projects: return [.projects,.assets,.cleanup]
@@ -64,6 +64,23 @@ enum LensPage: String, CaseIterable, Identifiable {
     static let shortcuts: [LensPage] = [.processes,.mac,.overview,.map,.all,.orphans,.large,.cleanup,.models,.launch]
 }
 
+enum StorageSection: String, CaseIterable {
+    case overview = "空间概览", clean = "智能清理", files = "文件分析", developer = "开发与 AI"
+
+    var pages: [LensPage] {
+        switch self {
+        case .overview: return [.overview, .map]
+        case .clean: return [.smartClean]
+        case .files: return [.folders, .large, .duplicates]
+        case .developer: return [.storageDev]
+        }
+    }
+
+    static func containing(_ page: LensPage) -> Self? {
+        allCases.first { $0.pages.contains(page) }
+    }
+}
+
 extension ContentView {
     var currentPage: LensPage {
         if ui.viewMode == .usage { return ui.usagePage }
@@ -103,8 +120,8 @@ extension ContentView {
             get: { currentSection },
             set: { if let section = $0, section != currentSection { navigate(section.pages[0]) } }
         )) {
-            Section("我的 Mac") { sidebarRows([.mac,.live,.storage,.software]) }
-            Section("开发与 AI") { sidebarRows([.environment,.projects,.models,.usage]) }
+            Section(language == .en ? "My Mac" : "我的 Mac") { sidebarRows([.mac,.live,.storage,.software]) }
+            Section(language == .en ? "Development & AI" : "开发与 AI") { sidebarRows([.environment,.projects,.models,.usage]) }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -117,7 +134,7 @@ extension ContentView {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(T.text2)
-                        Text("快速跳转")
+                        Text(language == .en ? "Jump" : "快速跳转")
                             .font(T.Font.bodyMedium)
                             .foregroundStyle(T.text2)
                         Spacer()
@@ -140,7 +157,7 @@ extension ContentView {
                         Image(systemName: "gearshape")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(T.text2)
-                        Text("设置")
+                        Text(language == .en ? "Settings" : "设置")
                             .font(T.Font.body)
                             .foregroundStyle(T.text1)
                         Spacer()
@@ -169,9 +186,42 @@ extension ContentView {
 
     private func sidebarRows(_ sections: [LensSection]) -> some View {
         ForEach(sections) { section in
-            Label(section.rawValue, systemImage: section.icon)
+            Label(language.title(section), systemImage: section.icon)
                 .tag(section)
         }
+    }
+
+    @ViewBuilder var storageNavigation: some View {
+        if let group = StorageSection.containing(currentPage) {
+            let selection = Binding<StorageSection>(get: { group }, set: { next in
+                if next != group { navigate(next.pages[0]) }
+            })
+            HStack(spacing: 12) {
+                Picker(language.title(.storage), selection: selection) {
+                    ForEach(StorageSection.allCases, id: \.self) { group in
+                        Text(language == .en ? storageEnglish(group) : group.rawValue).tag(group)
+                    }
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer(minLength: 0)
+                if group.pages.count > 1 {
+                    let detail = Binding(get: { currentPage }, set: navigate)
+                    ViewThatFits(in: .horizontal) {
+                        storageChoices(group, selection: detail).pickerStyle(.segmented).fixedSize()
+                        storageChoices(group, selection: detail).pickerStyle(.menu).fixedSize()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func storageChoices(_ group: StorageSection, selection: Binding<LensPage>) -> some View {
+        Picker(group == .overview ? "概览视图" : "分析方式", selection: selection) {
+            ForEach(group.pages) { page in
+                Text(language == .zh && page == .overview ? "概览" : language.page(page)).tag(page)
+            }
+        }.labelsHidden()
     }
 
     @ViewBuilder var pageNavigation: some View {
@@ -180,27 +230,36 @@ extension ContentView {
             let binding = Binding(get: { currentPage }, set: navigate)
             if section.pages.count > 4 {
                 ViewThatFits(in: .horizontal) {
-                    Picker(section.rawValue, selection: binding) {
-                        ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                    Picker(language.title(section), selection: binding) {
+                        ForEach(section.pages) { page in Text(language.page(page)).tag(page) }
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
-                    Picker(section.rawValue, selection: binding) {
-                        ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                    Picker(language.title(section), selection: binding) {
+                        ForEach(section.pages) { page in Text(language.page(page)).tag(page) }
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
                     .fixedSize()
                 }
             } else {
-                Picker(section.rawValue, selection: binding) {
-                    ForEach(section.pages) { page in Text(page == .usage ? "用量概览" : page.rawValue).tag(page) }
+                Picker(language.title(section), selection: binding) {
+                    ForEach(section.pages) { page in Text(language.page(page)).tag(page) }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .fixedSize()
             }
+        }
+    }
+
+    private func storageEnglish(_ group: StorageSection) -> String {
+        switch group {
+        case .overview: return "Overview"
+        case .clean: return "Smart clean"
+        case .files: return "Files"
+        case .developer: return "Development & AI"
         }
     }
 }

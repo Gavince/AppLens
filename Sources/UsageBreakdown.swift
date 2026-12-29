@@ -73,6 +73,9 @@ struct UsageBreakdown: View {
 }
 
 struct ModelComparison: View {
+    @AppStorage(ModelAward.preference) private var showAwards = true
+    var previous = [String:Int]()
+    var night = [String:Int]()
     private final class Controls: ObservableObject {
         @Published var order = 0
         @Published var reverse = false
@@ -111,9 +114,27 @@ struct ModelComparison: View {
             return controls.reverse ? a < b : a > b
         }
     }
+    private func titles(_ list: [Row]) -> [String:ModelAward] {
+        guard showAwards && !family else { return [:] }
+        return ModelAward.assign(list.map { row in
+            let info = row.info
+            return ModelAward.Sample(name:row.id,total:info.counts.total,previous:previous[row.id] ?? 0,
+                records:row.events.count,night:night[row.id] ?? 0,
+                projects:privacy ? 0 : Set(row.events.lazy.map(\.cwd).filter { !$0.isEmpty }).count,
+                cache:info.cacheReadRatio,cost:privacy || info.coverage < 1 ? nil : info.high)
+        })
+    }
     var body:some View {
-        SurfaceCard(padding:14) {
+        let list = rows
+        let awards = titles(list)
+        let total = list.reduce(0) { $0 + $1.info.counts.total }
+        return SurfaceCard(padding:14) {
             VStack(alignment:.leading,spacing:12) {
+                if let leader = list.first(where: { awards[$0.id]?.title == "首席牛马" }) {
+                    let share = Double(leader.info.counts.total) / Double(max(1,total))
+                    Label("\(leader.id) 扛下了本期 \(share.formatted(.percent.precision(.fractionLength(1)))) 的 Token", systemImage:"crown.fill")
+                        .font(.callout.weight(.medium)).foregroundStyle(.indigo).lineLimit(1)
+                }
                 HStack {
                     Text(family ? "模型系列" : "模型与来源").bold()
                     Spacer()
@@ -125,7 +146,7 @@ struct ModelComparison: View {
                         .frame(width:i == 3 ? 150 : 100,alignment:.trailing)
                     }
                 }
-                ForEach(rows) { row in
+                ForEach(list) { row in
                     Divider()
                     DisclosureGroup {
                         TokenTrendChart(data:TokenTrend(row.events,period:store.rangeActive ? .all : store.period,customStart:store.rangeActive ? store.from : nil,now:store.endDate(Date())),notation:notation,store:store,privacy:privacy)
@@ -133,7 +154,16 @@ struct ModelComparison: View {
                     } label: {
                         HStack {
                             VStack(alignment:.leading) {
-                                Text(row.id).bold().lineLimit(1).truncationMode(.middle).help(row.id)
+                                HStack(spacing:6) {
+                                    Text(row.id).bold().lineLimit(1).truncationMode(.middle).help(row.id)
+                                    if let award = awards[row.id] {
+                                        Label(award.title,systemImage:award.symbol)
+                                            .font(.caption2.weight(.medium)).foregroundStyle(.indigo)
+                                            .padding(.horizontal,6).padding(.vertical,2)
+                                            .background(.indigo.opacity(0.09),in:Capsule())
+                                            .fixedSize().help(award.reason)
+                                    }
+                                }
                                 Text(row.sources).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

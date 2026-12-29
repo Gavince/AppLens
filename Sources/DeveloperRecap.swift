@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum RecapRange: String, CaseIterable, Identifiable {
-    case week = "近 7 天周报", month = "本月复盘", all = "全部战绩"
+    case week = "AI 用量周报", month = "AI 用量月报", all = "累计用量"
     var id: Self { self }
     var period: TokenLedger.Period {
         switch self {
@@ -12,15 +12,9 @@ enum RecapRange: String, CaseIterable, Identifiable {
         }
     }
     func subtitle(from start: Date, to end: Date) -> String {
-        let fmt: Date.FormatStyle = .dateTime.month().day()
-        switch self {
-        case .week:
-            return "\(start.formatted(fmt)) – \(end.formatted(fmt)) · 本机 AI 开发回顾"
-        case .month:
-            return "\(start.formatted(fmt)) – \(end.formatted(fmt)) · 本月 AI 开发回顾"
-        case .all:
-            return "截至 \(end.formatted(fmt)) · 本机累计 AI 开发回顾"
-        }
+        let fmt: Date.FormatStyle = .dateTime.year().month(.twoDigits).day(.twoDigits)
+        if self == .all { return "截至 \(end.formatted(fmt))" }
+        return "\(start.formatted(fmt)) – \(end.formatted(fmt))"
     }
 }
 
@@ -129,8 +123,8 @@ struct DeveloperRecapData {
                 let pct = Double(total - prevTotal) / Double(prevTotal) * 100
                 deltaPositive = pct >= 0
                 let arrow = pct >= 0 ? "↑" : "↓"
-                let periodWord = range == .week ? "上周" : "上月"
-                deltaText = String(format: "%@ %.1f%% vs %@", arrow, abs(pct), periodWord)
+                let periodWord = range == .week ? "前 7 天" : "上月"
+                deltaText = String(format: "较%@ %@ %.1f%%", periodWord, arrow, abs(pct))
             }
         }
 
@@ -182,7 +176,7 @@ struct DeveloperRecapData {
             }
 
         let modelPalette: [Color] = [.indigo, .purple, .cyan]
-        let byModel = Dictionary(grouping: events.filter { $0.model != "未知模型" }, by: \.model)
+        let byModel = Dictionary(grouping: events.filter { !$0.model.isEmpty && $0.model != "未知模型" }, by: \.model)
             .map { name, list -> (String, Int) in (name, list.reduce(0) { $0 + $1.counts.total }) }
             .sorted { $0.1 > $1.1 }
             .prefix(3)
@@ -192,16 +186,16 @@ struct DeveloperRecapData {
             }
 
         // Daily sparkline
-        let bucketCount = range == .week ? 7 : 14
+        let bucketCount = range == .week ? 7 : range == .month ? cal.component(.day, from: now) : 14
         let todayStart = cal.startOfDay(for: now)
-        var dayTotals: [(Date, Int)] = []
-        for offset in stride(from: bucketCount - 1, through: 0, by: -1) {
-            let day = cal.date(byAdding: .day, value: -offset, to: todayStart) ?? todayStart
-            let nextDay = cal.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86400)
-            let sum = events.reduce(0) { acc, e in
-                acc + (e.date >= day && e.date < nextDay ? e.counts.total : 0)
-            }
-            dayTotals.append((day, sum))
+        var sums: [Date: Int] = [:]
+        let first = cal.date(byAdding: .day, value: 1 - bucketCount, to: todayStart) ?? todayStart
+        for event in events where event.date >= first {
+            sums[cal.startOfDay(for: event.date), default: 0] += event.counts.total
+        }
+        let dayTotals = (0..<bucketCount).map { offset -> (Date, Int) in
+            let day = cal.date(byAdding: .day, value: offset, to: first) ?? first
+            return (day, sums[day, default: 0])
         }
         let maxDay = dayTotals.map(\.1).max() ?? 0
         let bars: [DayBar] = dayTotals.enumerated().map { idx, pair in
@@ -296,9 +290,15 @@ struct DeveloperRecapData {
         return Int((cacheSavedUSD / 20.0).rounded())
     }
 
+    var leaderTitle: String? {
+        guard UserDefaults.standard.bool(forKey: ModelAward.preference) || UserDefaults.standard.object(forKey: ModelAward.preference) == nil,
+              models.count >= 2, models[1].tokens >= 10000, models[0].tokens > models[1].tokens else { return nil }
+        return "首席牛马 · " + models[0].label
+    }
+
     var markdown: String {
         var lines = [
-            "# MacLens · \(range.rawValue)（\(persona.title)）",
+            "# MacLens · \(range.rawValue)",
             "",
             "> \(dateSubtitle)",
             "",
@@ -308,7 +308,7 @@ struct DeveloperRecapData {
         if !hideCost {
             lines.append("- API 等价估算：\(costText)")
         }
-        var cacheLine = "- 缓存命中率：\(cacheHitRate.formatted(.percent.precision(.fractionLength(1))))"
+        var cacheLine = "- 缓存读取占比：\(cacheHitRate.formatted(.percent.precision(.fractionLength(1))))"
         if !hideCost && cacheSavedUSD >= 0.01 {
             cacheLine += "（约节省 \(Self.formatUSD(cacheSavedUSD))" + (plusMonthsEquivalent.map { "，≈ \($0) 个月 Plus 订阅" } ?? "") + "）"
         }
@@ -334,6 +334,7 @@ struct DeveloperRecapData {
                 lines.append("- \(p.label)：\(TokenNotation.compact.display(p.tokens))")
             }
         }
+        if let leaderTitle { lines.append("\n**" + leaderTitle + "**") }
         if !models.isEmpty {
             lines.append("")
             lines.append("## 常用模型")
@@ -353,396 +354,159 @@ struct RecapPosterCard: View {
     let theme: RecapTheme
     let layout: RecapLayout
 
-    private var isPortrait: Bool { layout == .portrait }
-    private var dark: Bool { theme != .pearl }
-    private var primaryText: Color { dark ? .white : Color(nsColor: nsColor(0x0F172A)) }
-    private var secondaryText: Color { dark ? .white.opacity(0.74) : Color(nsColor: nsColor(0x475569)) }
-    private var tertiaryText: Color { dark ? .white.opacity(0.48) : Color(nsColor: nsColor(0x94A3B8)) }
-    private var tileFill: Color { dark ? .white.opacity(0.10) : .white.opacity(0.88) }
-    private var tileBorder: Color { dark ? .white.opacity(0.16) : Color.black.opacity(0.06) }
-    private var badgeAccent: Color {
-        switch theme {
-        case .pearl: return Color(nsColor: nsColor(0x2563EB))
-        case .midnight: return Color(nsColor: nsColor(0x60A5FA))
-        case .sunset: return Color(nsColor: nsColor(0xFDE047))
-        }
+    private var vertical: Bool { layout == .portrait }
+    private var ink: Color { theme == .pearl ? Color(nsColor: nsColor(0x12213B)) : .white }
+    private var muted: Color { ink.opacity(0.70) }
+    private var accent: Color {
+        Color(nsColor: nsColor(theme == .pearl ? 0x155FE6 : theme == .midnight ? 0x80CBFF : 0xFFBB88))
     }
+    private var rule: some View { Rectangle().fill(ink.opacity(0.14)).frame(height: 1) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isPortrait ? 14 : 15) {
-            // Header
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Text("MACLENS RECAP")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .tracking(1.6)
-                            .foregroundStyle(badgeAccent)
-                        HStack(spacing: 4) {
-                            Image(systemName: data.persona.icon).font(.system(size: 9.5, weight: .bold))
-                            Text(data.persona.title).font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(dark ? .white : badgeAccent)
-                        .padding(.horizontal, 7).padding(.vertical, 2.5)
-                        .background(badgeAccent.opacity(dark ? 0.24 : 0.12), in: Capsule())
-                    }
-                    Text(data.range.rawValue)
-                        .font(.system(size: isPortrait ? 24 : 22, weight: .bold, design: .rounded))
-                        .foregroundStyle(primaryText)
-                    Text(data.dateSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(secondaryText)
-                }
-                Spacer()
-                if !isPortrait {
-                    hardwareBadge
-                }
-            }
-
-            // Coding biological clock + optional hardware pill (for portrait)
-            if data.codingClock != nil || isPortrait {
-                HStack(spacing: 8) {
-                    if let clock = data.codingClock {
-                        HStack(spacing: 6) {
-                            Image(systemName: clock.icon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(badgeAccent)
-                            Text(clock.label)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(primaryText)
-                            Text("黄金时段 \(clock.window)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(secondaryText)
-                                .monospacedDigit()
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(tileFill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(tileBorder, lineWidth: 0.5))
-                    }
-                    Spacer(minLength: 0)
-                    if isPortrait {
-                        Text("\(data.chipName) · \(data.memoryGB)G")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(secondaryText)
-                            .padding(.horizontal, 9).padding(.vertical, 6)
-                            .background(tileFill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(tileBorder, lineWidth: 0.5))
-                    }
-                }
-            }
-
-            // Hero metrics
-            HStack(spacing: 12) {
-                heroTile(
-                    title: "Token 总消耗",
-                    value: TokenNotation.compact.display(data.totalTokens),
-                    badge: data.deltaText,
-                    badgeColor: data.deltaPositive ? Color(nsColor: nsColor(0x10B981)) : Color(nsColor: nsColor(0xF59E0B)),
-                    sub: "\(data.sessions) 次会话 · 非缓存 \(TokenNotation.compact.display(data.uncachedTokens))",
-                    accent: Color(nsColor: nsColor(0x3B82F6))
-                )
-                if data.hideCost {
-                    heroTile(
-                        title: "缓存读取命中率",
-                        value: data.cacheHitRate.formatted(.percent.precision(.fractionLength(1))),
-                        badge: nil,
-                        badgeColor: .clear,
-                        sub: "缓存命中 \(TokenNotation.compact.display(data.cachedReadTokens)) · \(data.localModelCount) 本地模型",
-                        accent: Color(nsColor: nsColor(0x10B981))
-                    )
-                } else {
-                    let plusHint = data.plusMonthsEquivalent.map { "≈ 省 \($0) 月 Plus" }
-                    heroTile(
-                        title: "缓存省下成本",
-                        value: data.cacheSavedUSD >= 0.01 ? DeveloperRecapData.formatUSD(data.cacheSavedUSD) : "—",
-                        badge: plusHint,
-                        badgeColor: Color(nsColor: nsColor(0x10B981)),
-                        sub: "命中率 \(data.cacheHitRate.formatted(.percent.precision(.fractionLength(1)))) · 等价 \(data.costText)",
-                        accent: Color(nsColor: nsColor(0x10B981))
-                    )
-                }
-            }
-
-            // Daily Rhythm Sparkline
-            if data.dailyBars.contains(where: { $0.tokens > 0 }) {
-                let maxVal = max(1, data.dailyBars.map(\.tokens).max() ?? 1)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("每日算力节奏")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(secondaryText)
-                        Spacer()
-                        if let peak = data.peakDayLabel {
-                            Text(peak)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(badgeAccent)
-                                .monospacedDigit()
-                        }
-                    }
-                    HStack(alignment: .bottom, spacing: 5) {
-                        ForEach(data.dailyBars) { bar in
-                            let ratio = Double(bar.tokens) / Double(maxVal)
-                            VStack(spacing: 4) {
-                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                    .fill(
-                                        bar.isPeak
-                                            ? AnyShapeStyle(LinearGradient(colors: [Color(nsColor: nsColor(0x38BDF8)), Color(nsColor: nsColor(0x6366F1))], startPoint: .top, endPoint: .bottom))
-                                            : AnyShapeStyle(bar.tokens > 0 ? primaryText.opacity(dark ? 0.30 : 0.16) : primaryText.opacity(dark ? 0.10 : 0.06))
-                                    )
-                                    .frame(height: bar.tokens > 0 ? max(5, CGFloat(ratio) * 34) : 3)
-                                if data.dailyBars.count <= 7 || bar.id % 2 == 0 || bar.isPeak {
-                                    Text(bar.label)
-                                        .font(.system(size: 8.5, weight: bar.isPeak ? .bold : .regular))
-                                        .foregroundStyle(bar.isPeak ? primaryText : tertiaryText)
-                                        .monospacedDigit()
-                                        .lineLimit(1)
-                                } else {
-                                    Text(" ").font(.system(size: 8.5))
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .frame(height: 50, alignment: .bottom)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(tileFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tileBorder, lineWidth: 0.5))
-            }
-
-            // Tool distribution
-            if !data.tools.isEmpty {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("AI 编程工具分布")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(secondaryText)
-
-                    GeometryReader { geo in
-                        HStack(spacing: 2.5) {
-                            ForEach(data.tools) { tool in
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(tool.color.gradient)
-                                    .frame(width: max(8, (geo.size.width - CGFloat(max(0, data.tools.count - 1)) * 2.5) * CGFloat(tool.share)))
-                            }
-                        }
-                    }
-                    .frame(height: 11)
-
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: isPortrait ? 120 : 112), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 6) {
-                        ForEach(data.tools) { tool in
-                            HStack(spacing: 5) {
-                                Circle().fill(tool.color).frame(width: 7, height: 7)
-                                Text(tool.label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(primaryText).lineLimit(1)
-                                Text(tool.share.formatted(.percent.precision(.fractionLength(0))))
-                                    .font(.system(size: 10)).foregroundStyle(secondaryText).monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(tileFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tileBorder, lineWidth: 0.5))
-            }
-
-            // Top Projects & Top Models (stacked in portrait, side-by-side in landscape)
-            if isPortrait {
-                VStack(spacing: 10) {
-                    rankCard(title: "最活跃项目", icon: "folder.fill", color: Color(nsColor: nsColor(0x0EA5E9)), items: data.projects)
-                    rankCard(title: "最常用模型", icon: "cpu.fill", color: Color(nsColor: nsColor(0x8B5CF6)), items: data.models)
-                }
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    rankCard(title: "最活跃项目", icon: "folder.fill", color: Color(nsColor: nsColor(0x0EA5E9)), items: data.projects)
-                    rankCard(title: "最常用模型", icon: "cpu.fill", color: Color(nsColor: nsColor(0x8B5CF6)), items: data.models)
-                }
-            }
-
-            // Footer watermark with real MacLens icon + optional personal signature
+        VStack(alignment: .leading, spacing: vertical ? 20 : 16) {
             HStack {
-                HStack(spacing: 7) {
-                    if let appIcon = NSApp.applicationIconImage {
-                        Image(nsImage: appIcon)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 17, height: 17)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    }
-                    Text(isPortrait ? "MacLens" : "MacLens · Local-First AI Inspector")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(secondaryText)
-                }
+                Label("MacLens", systemImage: "chart.bar.fill").foregroundStyle(accent)
+                Text(data.range.rawValue)
                 Spacer()
-                HStack(spacing: 6) {
-                    if !data.signature.isEmpty {
-                        Text(data.signature)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(primaryText.opacity(0.85))
-                        Text("·").foregroundStyle(tertiaryText)
-                    }
-                    Text(data.generatedAt.formatted(.dateTime.year().month().day()))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(tertiaryText)
-                        .monospacedDigit()
+                Text(data.dateSubtitle).font(.system(size: 13)).foregroundStyle(muted)
+            }.font(.system(size: 18, weight: .bold))
+            rule
+            HStack(alignment: .bottom, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Token 总量").foregroundStyle(muted)
+                    Text(TokenNotation.compact.display(data.totalTokens))
+                        .font(.system(size: vertical ? 38 : 46, weight: .bold))
+                    Text(data.deltaText ?? "\(data.sessions) 次会话").foregroundStyle(accent)
                 }
-            }
-            .padding(.top, 2)
-        }
-        .padding(isPortrait ? 22 : 24)
-        .frame(width: isPortrait ? 430 : 540)
-        .background { posterBackground }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(dark ? Color.white.opacity(0.18) : Color.black.opacity(0.08), lineWidth: 0.75)
-        )
-    }
-
-    private var hardwareBadge: some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(data.chipName)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(primaryText)
-            Text("\(data.memoryGB) GB · \(data.localModelCount) 本地模型")
-                .font(.system(size: 10.5))
-                .foregroundStyle(secondaryText)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(tileFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tileBorder, lineWidth: 0.5))
-    }
-
-    @ViewBuilder private var posterBackground: some View {
-        switch theme {
-        case .pearl:
-            ZStack {
-                LinearGradient(
-                    colors: [Color(nsColor: nsColor(0xFFFFFF)), Color(nsColor: nsColor(0xF1F5FD)), Color(nsColor: nsColor(0xF8FAFC))],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0x60A5FA)).opacity(0.16), .clear],
-                    center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 320
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0xF472B6)).opacity(0.10), .clear],
-                    center: .bottomLeading,
-                    startRadius: 10,
-                    endRadius: 280
-                )
-            }
-        case .midnight:
-            ZStack {
-                LinearGradient(
-                    colors: [Color(nsColor: nsColor(0x0F172A)), Color(nsColor: nsColor(0x1E1B4B)), Color(nsColor: nsColor(0x111827))],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0x38BDF8)).opacity(0.24), .clear],
-                    center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 340
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0xEC4899)).opacity(0.18), .clear],
-                    center: .bottomLeading,
-                    startRadius: 10,
-                    endRadius: 300
-                )
-            }
-        case .sunset:
-            ZStack {
-                LinearGradient(
-                    colors: [Color(nsColor: nsColor(0x3B1D5E)), Color(nsColor: nsColor(0x831843)), Color(nsColor: nsColor(0xC2410C))],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0xFBBF24)).opacity(0.32), .clear],
-                    center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 340
-                )
-                RadialGradient(
-                    colors: [Color(nsColor: nsColor(0xA855F7)).opacity(0.28), .clear],
-                    center: .bottomLeading,
-                    startRadius: 10,
-                    endRadius: 300
-                )
-            }
-        }
-    }
-
-    private func heroTile(title: String, value: String, badge: String?, badgeColor: Color, sub: String, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Circle().fill(accent).frame(width: 7, height: 7)
-                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(secondaryText).lineLimit(1)
-                Spacer(minLength: 2)
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(dark ? .white : badgeColor)
-                        .padding(.horizontal, 5).padding(.vertical, 1.5)
-                        .background(badgeColor.opacity(dark ? 0.28 : 0.14), in: Capsule())
-                        .lineLimit(1)
+                Spacer(minLength: 0)
+                metric("缓存读取占比", data.totalTokens == 0 ? "—" : data.cacheHitRate.formatted(.percent.precision(.fractionLength(1))),
+                       "读取 " + TokenNotation.compact.display(data.cachedReadTokens))
+                Spacer(minLength: 0)
+                if data.hideCost {
+                    metric("非缓存用量", TokenNotation.compact.display(data.uncachedTokens), "输入与输出")
+                } else {
+                    metric("API 等价成本", data.costText, "估算值 · 非实际账单")
                 }
-            }
-            Text(value)
-                .font(.system(size: isPortrait ? 23 : 26, weight: .bold, design: .rounded))
-                .foregroundStyle(primaryText)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(sub)
-                .font(.system(size: 10))
-                .foregroundStyle(secondaryText)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-        }
-        .padding(13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tileFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(tileBorder, lineWidth: 0.5))
-    }
-
-    private func rankCard(title: String, icon: String, color: Color, items: [DeveloperRecapData.Entry]) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(color)
-                Text(title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(secondaryText)
-            }
-            if items.isEmpty {
-                Text("暂无记录").font(.system(size: 11)).foregroundStyle(tertiaryText)
+            }.frame(height: 96)
+            rule
+            if vertical {
+                trend
+                rule
+                tools
             } else {
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    HStack(spacing: 6) {
-                        Text("\(idx + 1)")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(color)
-                            .frame(width: 14)
-                        Text(item.label)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(primaryText)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 4)
-                        Text(TokenNotation.compact.display(item.tokens))
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(secondaryText)
-                            .monospacedDigit()
-                    }
+                HStack(alignment: .top, spacing: 28) {
+                    trend
+                    tools.frame(width: 250)
                 }
             }
+            rule
+            HStack(alignment: .top, spacing: 26) {
+                ranking("项目用量", data.projects)
+                ranking("模型用量", data.models)
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Text("\(data.sessions) 次会话")
+                if let clock = data.codingClock { Text("·  高峰时段 " + clock.window) }
+                Spacer()
+                if let title = data.leaderTitle {
+                    Label(title, systemImage:"crown.fill").foregroundStyle(accent).truncationMode(.middle)
+                }
+                if !data.signature.isEmpty { Text(data.signature) }
+            }.foregroundStyle(muted)
         }
-        .padding(13)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(tileFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tileBorder, lineWidth: 0.5))
+        .font(.system(size: 13, weight: .medium)).monospacedDigit()
+        .lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(ink)
+        .padding(28)
+        .frame(width: vertical ? 510 : 760, height: vertical ? 760 : 560)
+        .background(LinearGradient(colors: [
+            Color(nsColor: nsColor(theme == .pearl ? 0xFFFFFF : theme == .midnight ? 0x0D192F : 0x271932)),
+            Color(nsColor: nsColor(theme == .pearl ? 0xF2F6FF : theme == .midnight ? 0x152D49 : 0x58283B))
+        ], startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private func metric(_ label: String, _ value: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(label).foregroundStyle(muted)
+            Text(value).font(.system(size: 23, weight: .semibold)).minimumScaleFactor(0.55)
+            Text(note).font(.system(size: 12)).foregroundStyle(muted)
+        }
+    }
+
+    private var trend: some View {
+        let peak = data.dailyBars.map(\.tokens).max() ?? 0
+        let count = data.dailyBars.count
+        return VStack(spacing: 12) {
+            HStack {
+                Text(data.range == .all ? "近 14 天用量" : "每日用量").bold()
+                Spacer()
+                Text(data.peakDayLabel ?? "暂无用量").foregroundStyle(accent)
+            }
+            ZStack(alignment: .bottom) {
+                VStack {
+                    rule
+                    Spacer()
+                    rule
+                    Spacer()
+                    rule
+                }.padding(.bottom, 22)
+                HStack(alignment: .bottom, spacing: 0) {
+                    ForEach(data.dailyBars) { bar in
+                        VStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(bar.isPeak ? accent : accent.opacity(0.42))
+                                .frame(maxWidth: 36)
+                                .frame(height: bar.tokens == 0 ? 0 : max(1, 96 * CGFloat(bar.tokens) / CGFloat(max(1, peak))))
+                                .padding(.horizontal, 2)
+                            Text(bar.label).font(.system(size: 11))
+                                .foregroundStyle(bar.isPeak ? accent : muted)
+                                .opacity(count <= 8 ? 1 : 0).frame(height: 16)
+                        }.frame(maxWidth: .infinity)
+                    }
+                }
+                if count > 8 {
+                    HStack {
+                        Text(data.dailyBars.first?.label ?? "")
+                        Spacer()
+                        Text(data.dailyBars[count / 2].label)
+                        Spacer()
+                        Text(data.dailyBars.last?.label ?? "")
+                    }.font(.system(size: 11)).foregroundStyle(muted).frame(height: 16)
+                }
+            }.frame(height: 118)
+        }
+    }
+
+    private var tools: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("工具占比 · 前五").bold()
+            if data.tools.isEmpty { Text("暂无记录").foregroundStyle(muted) }
+            ForEach(data.tools) { tool in
+                HStack {
+                    Circle().fill(tool.color).frame(width: 8, height: 8)
+                    Text(tool.label)
+                    Spacer()
+                    Text(TokenNotation.compact.display(tool.tokens)).foregroundStyle(muted)
+                    Text(tool.share.formatted(.percent.precision(.fractionLength(1))))
+                        .frame(width: 54, alignment: .trailing)
+                }.frame(height: 17)
+            }
+        }.frame(maxWidth: .infinity, minHeight: 148, alignment: .topLeading)
+    }
+
+    private func ranking(_ title: String, _ entries: [DeveloperRecapData.Entry]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).bold()
+            if entries.isEmpty { Text("暂无记录").foregroundStyle(muted) }
+            ForEach(Array(entries.prefix(3).enumerated()), id: \.offset) { index, entry in
+                HStack {
+                    Text("0\(index + 1)").foregroundStyle(accent).font(.caption)
+                    Text(entry.label).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    Text(TokenNotation.compact.display(entry.tokens)).foregroundStyle(muted).fixedSize()
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -777,64 +541,46 @@ struct DeveloperRecapSheet: View {
         )
         VStack(spacing: 12) {
             HStack {
-                CardHeader("AI 开发者复盘卡片", icon: "sparkles.rectangle.stack", color: T.indigo)
+                CardHeader("AI 用量报告", icon: "doc.text", color: T.indigo)
                 Spacer()
                 Button("关闭", action: dismiss).buttonStyle(GhostButtonStyle())
             }
 
-            SurfaceCard(padding: 12) {
-                VStack(spacing: 10) {
-                    HStack(spacing: 12) {
-                        Picker("统计周期", selection: $state.range) {
-                            Text("近 7 天").tag(RecapRange.week)
-                            Text("本月").tag(RecapRange.month)
-                            Text("全部").tag(RecapRange.all)
-                        }
-                        .labelsHidden().pickerStyle(.segmented).fixedSize()
-
-                        Spacer()
-
-                        Picker("主题", selection: $state.theme) {
-                            Text("珠光白").tag(RecapTheme.pearl)
-                            Text("深空蓝").tag(RecapTheme.midnight)
-                            Text("霞光").tag(RecapTheme.sunset)
-                        }
-                        .labelsHidden().pickerStyle(.segmented).fixedSize()
-                    }
-                    Divider().opacity(0.45)
-                    HStack(spacing: 12) {
-                        Picker("画幅", selection: $state.layout) {
-                            Text("横版").tag(RecapLayout.landscape)
-                            Text("竖版").tag(RecapLayout.portrait)
-                        }
-                        .labelsHidden().pickerStyle(.segmented).fixedSize()
-
-                        Toggle("隐藏项目名", isOn: $state.privacyMode)
-                            .toggleStyle(.checkbox).controlSize(.small).fixedSize()
-                        Toggle("隐藏金额", isOn: $state.hideCost)
-                            .toggleStyle(.checkbox).controlSize(.small).fixedSize()
-
-                        Spacer(minLength: 8)
-
-                        HStack(spacing: 6) {
-                            Text("署名").font(T.Font.caption).foregroundStyle(T.text2).fixedSize()
-                            TextField("选填，如 @Gavince", text: $state.signature)
-                                .textFieldStyle(.roundedBorder)
-                                .controlSize(.small)
-                                .frame(width: 148)
-                        }
-                    }
+            HStack(spacing: 20) {
+                GeometryReader { area in
+                    let portrait = state.layout == .portrait
+                    let scale = min(area.size.width / (portrait ? 510 : 760), area.size.height / (portrait ? 760 : 560))
+                    RecapPosterCard(data: data, theme: state.theme, layout: state.layout)
+                        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+                        .scaleEffect(scale)
+                        .position(x: area.size.width / 2, y: area.size.height / 2)
                 }
-            }
-
-            ScrollView {
-                RecapPosterCard(data: data, theme: state.theme, layout: state.layout)
-                    .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 10)
-                    .padding(.vertical, 22)
-                    .padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity)
-            }
-
+                Divider()
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("统计周期").bold()
+                    Picker("统计周期", selection: $state.range) {
+                        Text("近 7 天").tag(RecapRange.week)
+                        Text("本月").tag(RecapRange.month)
+                        Text("全部").tag(RecapRange.all)
+                    }.labelsHidden().pickerStyle(.segmented)
+                    Text("画幅").bold()
+                    Picker("画幅", selection: $state.layout) {
+                        Text("横版").tag(RecapLayout.landscape)
+                        Text("竖版").tag(RecapLayout.portrait)
+                    }.labelsHidden().pickerStyle(.segmented)
+                    Picker("主题", selection: $state.theme) {
+                        ForEach(RecapTheme.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Divider()
+                    Text("分享设置").bold()
+                    Toggle("隐藏项目名", isOn: $state.privacyMode)
+                    Toggle("隐藏金额", isOn: $state.hideCost)
+                    TextField("署名（选填）", text: $state.signature)
+                        .textFieldStyle(.roundedBorder)
+                    Spacer()
+                }.frame(width: 190)
+            }.padding(.vertical, 6)
+            Divider()
             HStack(spacing: 10) {
                 if !state.feedback.isEmpty {
                     Label(state.feedback, systemImage: "checkmark.circle.fill")
@@ -870,7 +616,7 @@ struct DeveloperRecapSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 660, height: 800)
+        .frame(width: 930, height: 630)
         .background(T.canvas)
         .onAppear {
             if store.ledger == nil { store.loadTools() }
@@ -879,7 +625,7 @@ struct DeveloperRecapSheet: View {
 
     @MainActor
     private func renderPoster(data: DeveloperRecapData, theme: RecapTheme, layout: RecapLayout) -> NSImage? {
-        let renderer = ImageRenderer(content: RecapPosterCard(data: data, theme: theme, layout: layout).padding(16))
+        let renderer = ImageRenderer(content: RecapPosterCard(data: data, theme: theme, layout: layout))
         renderer.scale = 2.0
         return renderer.nsImage
     }

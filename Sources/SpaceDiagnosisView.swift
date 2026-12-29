@@ -35,12 +35,16 @@ extension ContentView {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .frame(width: 166)
-                    Button("扫描目录", systemImage: "arrow.clockwise") { inv.scanSpaceSources() }
-                        .buttonStyle(GhostButtonStyle())
-                        .disabled(scanning)
+                    if inv.scanningSpace {
+                        SpaceScanButtons(inv: inv)
+                    } else {
+                        Button("扫描目录", systemImage: "arrow.clockwise") { inv.scanSpaceSources() }
+                            .buttonStyle(GhostButtonStyle())
+                            .disabled(scanning)
+                    }
                 }
                 if changes.isEmpty {
-                    Text(scanning ? "正在盘点项目、开发缓存和模型目录…" : comparisons.isEmpty
+                    Text(inv.spacePaused ? "目录扫描已暂停" : scanning ? "正在盘点项目、开发缓存和模型目录…" : comparisons.isEmpty
                          ? "需要同一扫描范围的两次记录才能显示变化。"
                          : "可比较的目录中，暂无达到 10 MiB 的单项变化。")
                         .font(T.Font.caption)
@@ -140,5 +144,18 @@ extension ContentView {
                 .help(path)
         }
         .font(T.Font.micro)
+    }
+}
+
+struct SpaceScanButtons: View {
+    @ObservedObject var inv: Inventory
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(inv.spacePaused ? "继续" : "暂停") { inv.toggleSpacePause() }
+            Button("取消") { inv.cancelSpaceScans() }
+        }
+        .controlSize(.small)
+        .help("控制项目依赖、开发缓存和本地模型扫描")
     }
 }
