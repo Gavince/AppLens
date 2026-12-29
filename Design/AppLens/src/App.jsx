@@ -6,14 +6,14 @@ import * as charts from 'echarts'
 const nav='本机透视 运行状态 存储空间 软件管理 开发环境 开发项目 模型管理 AI用量'.split(' ')
 nav[7]='AI 用量'
 const symbols=[IconDeviceLaptop,IconActivity,IconDatabase,IconCube,IconCode,IconFolder,IconStack2,IconChartBar]
-const processes=[['Xcode',62419,12.6,'4.21 GB',58],['Google Chrome',58703,4.8,'1.47 GB',47],['Python',61620,3.1,'936.4 MB',22],['Docker',59811,1.9,'2.36 GB',39],['Finder',58120,0.7,'412.8 MB',10],['AppLens',58976,0.5,'186.2 MB',11]]
+const processes=[['Xcode',62419,12.6,'4.21 GB',58],['Google Chrome',58703,4.8,'1.47 GB',47],['Python',61620,3.1,'936.4 MB',22],['Docker',59811,1.9,'2.36 GB',39],['Finder',58120,0.7,'412.8 MB',10],['MacLens',58976,0.5,'186.2 MB',11]]
 const pages=[
 ['设备信息','芯片|M4 Pro|统一内存|32 GB|磁盘容量|1 TB|系统|macOS 15','硬件与系统|配置|详情','MacBook Pro|14 英寸|Apple Silicon;处理器|14 核|10 性能核 · 4 能效核;图形处理器|20 核|支持 Metal;神经网络引擎|16 核|Apple Neural Engine;启动磁盘|Macintosh HD|APFS'],
 ['实时监控','CPU|24%|GPU|13%|内存|12.4 GB|网络|6.8 MB/s','进程名称|PID|CPU|内存|线程',null],
 ['Macintosh HD','已使用|675 GB|可用|325 GB|开发资产|286 GB|占用率|67.5%','空间分布|占用|位置','模型文件|158 GB|~/.cache/huggingface;开发项目|86 GB|~/Developer;构建缓存|42 GB|~/Library/Developer;应用程序|94 GB|/Applications;其他文件|295 GB|/'],
 ['已安装','应用|5|App Store|1|官网下载|2|Homebrew|2','应用名称|大小|来源|安装路径','Xcode|12.8 GB|App Store|/Applications;Google Chrome|642 MB|官网下载|/Applications;Docker|2.36 GB|官网下载|/Applications;Visual Studio Code|510 MB|Homebrew|/Applications;Ollama|284 MB|Homebrew|/Applications'],
 ['工具链','运行时|3|包管理器|2|虚拟环境|6|容器|4','工具名称|版本|路径','Python|3.12.6|/opt/homebrew/bin/python3;Node.js|22.17.1|~/.nvm/versions/node;Swift|6.0|/usr/bin/swift;Homebrew|4.5.1|/opt/homebrew;uv|0.7.8|~/.local/bin/uv'],
-['~/Developer','项目|5|占用|86 GB|Git 仓库|5|今日活跃|2','项目名称|大小|技术栈|最近打开','AppLens|2 GB|SwiftUI|刚刚;ml-playground|36 GB|Python · MLX|18 分钟前;agent-lab|15 GB|TypeScript|昨天;vision-kit|25 GB|PyTorch|周三;docs|8 GB|Vite|上周'],
+['~/Developer','项目|5|占用|86 GB|Git 仓库|5|今日活跃|2','项目名称|大小|技术栈|最近打开','MacLens|2 GB|SwiftUI|刚刚;ml-playground|36 GB|Python · MLX|18 分钟前;agent-lab|15 GB|TypeScript|昨天;vision-kit|25 GB|PyTorch|周三;docs|8 GB|Vite|上周'],
 ['本地资产','模型|4|占用|158 GB|运行中|1|来源|3','模型名称|大小|来源|状态','Qwen3 8B|5 GB|Ollama|运行中;Llama 3.3 70B|42 GB|Ollama|已下载;DeepSeek R1 32B|19 GB|MLX|已下载;Qwen2.5 72B|92 GB|Hugging Face|已下载'],
 ['示例','总 Token|10.00M|会话|20|工具|3|模型系列|3','开发工具|Token|模型系列|占比','Codex|5.00M|GPT|50%;DeepSeek Harness|3.00M|DeepSeek|30%;Antigravity|2.00M|Gemini|20%']]
 function Graph({metric,light,label}){
@@ -41,7 +41,7 @@ const [k,dir]=sort, val=x=>parseFloat(x)*(String(x).includes('GB')?1024:1)
 const items=rows(p).slice().sort((a,b)=>k<0?0:dir*((val(a[k])-val(b[k]))||String(a[k]).localeCompare(String(b[k]),'zh',{numeric:true})))
 const hit=s=>s.toLowerCase().includes(query.toLowerCase()),results=nav.flatMap((n,i)=>[...(hit(n)?[[i,null]]:[]),...rows(i).filter(r=>hit(r.join(' '))).map(r=>[i,r])])
 return <div className={light?'shell light':'shell'}>
-<aside><div className="dots">{['#ff605b','#ffbd44','#30c849'].map(color=><IconCircleFilled key={color} color={color}/>)}</div><b><Lens className="mint"/>AppLens</b>
+<aside><div className="dots">{['#ff605b','#ffbd44','#30c849'].map(color=><IconCircleFilled key={color} color={color}/>)}</div><b><Lens className="mint"/>MacLens</b>
 {nav.map((n,i)=>{const S=symbols[i];return <React.Fragment key={n}>{i%4===0&&<label>{i?'开发与 AI':'我的 Mac'}</label>}<button className={p===i?'active':''} onClick={()=>go(i)}><S/>{n}</button></React.Fragment>})}
 <button className="day" role="switch" aria-checked={light} onClick={()=>{
   localStorage.setItem('applens.theme',light?'night':'day')

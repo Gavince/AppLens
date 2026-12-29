@@ -1,4 +1,6 @@
 .build/
+# Website drafts belong on gh-pages, not main.
+/website/
 build/
 *.app
 .DS_Store

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 @main
-struct AppLensApp: App {
+struct MacLensApp: App {
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
     @AppStorage("showMenuBarStats") private var showMenuBarStats = false
     @StateObject private var menuMonitor = SystemMonitor()

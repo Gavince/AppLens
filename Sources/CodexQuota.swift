@@ -85,7 +85,7 @@ struct CodexQuota: Decodable {
         func send(_ line:String) throws {
             try input.fileHandleForWriting.write(contentsOf:Data((line + "\n").utf8))
         }
-        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"applens","title":"AppLens","version":"1.0"}}}"#)
+        try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"applens","title":"MacLens","version":"1.0"}}}"#)
         var current: Account?
         for try await line in output.fileHandleForReading.bytes.lines {
             try Task.checkCancellation()

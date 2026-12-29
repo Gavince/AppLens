@@ -131,7 +131,7 @@ enum SpaceHistoryStore {
                                                         withIntermediateDirectories: true)
                 try JSONEncoder().encode(limited).write(to: url, options: .atomic)
             } catch {
-                NSLog("AppLens could not save storage scan history: %@", error.localizedDescription)
+                NSLog("MacLens could not save storage scan history: %@", error.localizedDescription)
             }
             DispatchQueue.main.async { completion(limited) }
         }

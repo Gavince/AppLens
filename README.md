@@ -22,7 +22,7 @@ MacLens 使用 SwiftUI 原生开发，无第三方运行时框架依赖，可直
 
 [产品官网](https://gavince.github.io/MacLens/) · [最新发布版](https://github.com/Gavince/MacLens/releases/latest) · [全部版本](https://github.com/Gavince/MacLens/releases)
 
-需要 **macOS 14 或更新版本**。本文介绍当前源码中的功能。请下载 **MacLens-1.3.1.dmg**（Apple 芯片与 Intel 通用），并核对发布页的签名与公证说明。旧版 AppLens 1.0.4 不包含当前全部功能。体验当前 MacLens 可[从源码构建](#构建与运行)。
+需要 **macOS 14 或更新版本**。本文介绍当前源码中的功能。请下载 **MacLens-1.3.1.dmg**（Apple 芯片与 Intel 通用），并核对发布页的签名与公证说明。也可[从源码构建](#构建与运行)。
 
 发布版可配置 Developer ID 签名和公证。本地构建在未指定签名身份时使用临时签名。也可以自行制作安装包。
 

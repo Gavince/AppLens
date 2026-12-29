@@ -15,7 +15,7 @@ verify_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = com.gavince.applens &&
     codesign --verify --strict "$1"
 }
-verify_bundle "$src" || { echo "Invalid AppLens build" >&2; exit 1; }
+verify_bundle "$src" || { echo "Invalid MacLens build" >&2; exit 1; }
 if [[ -e "$dst" || -L "$dst" ]]; then
   verify_bundle "$dst" || { echo "Unexpected destination, leaving it untouched" >&2; exit 1; }
 fi
@@ -47,7 +47,7 @@ verify_bundle "$dst"
 diff -qr "$src" "$dst"
 echo "Installed $dst"
 if pgrep -x AppLens >/dev/null; then
-  echo "AppLens is running. Quit existing instances before opening the installed build."
+  echo "MacLens or a legacy AppLens instance is running. Quit existing instances before opening the installed build."
 else
   open "$dst"
 fi

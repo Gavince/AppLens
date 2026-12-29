@@ -20,7 +20,7 @@ Built with SwiftUI, zero third-party dependencies, single `swiftc` build.
 
 [Product site](https://gavince.github.io/MacLens/) · [Latest release](https://github.com/Gavince/MacLens/releases/latest) · [All releases](https://github.com/Gavince/MacLens/releases)
 
-Requires **macOS 14 or later**. This README describes the source tree. Choose **MacLens-1.3.1.dmg** for Apple silicon and Intel Macs. Check the release notes for signing and notarization status. The older AppLens 1.0.4 lacks newer features. Alternatively, [build MacLens from source](#build--run).
+Requires **macOS 14 or later**. This README describes the source tree. Choose **MacLens-1.3.1.dmg** for Apple silicon and Intel Macs. Check the release notes for signing and notarization status. Alternatively, [build MacLens from source](#build--run).
 
 Release builds can be signed with Developer ID and notarized. Local builds use an ad-hoc signature unless a signing identity is configured.
 
